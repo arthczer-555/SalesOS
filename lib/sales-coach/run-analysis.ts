@@ -31,6 +31,7 @@ import {
   sendMeetingRecapSlack,
   type Audience,
   type MeetingRecap,
+  type RecapDealScore,
 } from "./meeting-recap";
 import {
   MAX_LANG_ATTEMPTS,
@@ -42,7 +43,8 @@ import {
   outputLangRetryReminder,
   type OutputLang,
 } from "./language";
-import { DEFAULT_SCORE_MODEL, scoreOneDeal } from "../deal-scoring";
+import { DEFAULT_SCORE_MODEL, SCORE_MODEL, scoreOneDeal } from "../deal-scoring";
+import { isBantComponents, scoreBand } from "@/lib/deals/bant";
 import { getModelPreference } from "@/lib/models/get-model-preference";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { withForcedTool } from "@/lib/models/compat";
@@ -367,13 +369,17 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
     );
 
     let dealScoreSummary: { total: number | null; reasoning: string | null; next_action: string | null } | null = null;
+    // Score avant ce call : sert au delta du récap, seulement s'il est déjà BANT
+    // (comparer un ancien score v1 à un BANT ne voudrait rien dire).
+    let previousBantTotal: number | null = null;
     if (dealScore?.score) {
-      const s = dealScore.score as { total?: number };
+      const s = dealScore.score as { total?: number; components?: { key?: string }[] };
       dealScoreSummary = {
         total: s.total ?? null,
         reasoning: dealScore.reasoning ?? null,
         next_action: dealScore.next_action ?? null,
       };
+      if (typeof s.total === "number" && isBantComponents(s.components)) previousBantTotal = s.total;
     }
 
     let analysis: AnySalesCoachAnalysis | null = null;
@@ -414,41 +420,21 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
         label: "prospect",
       });
 
-      // Re-score the deal so the recap reflects the just-arrived meeting.
-      // Runs in parallel with the coaching analysis; the recap is chained off
-      // its result so it can use the fresh score/next_action. Failures fall
-      // back to the previously-fetched dealScoreSummary — never blocks the
-      // pipeline.
-      const scoringP: Promise<typeof dealScoreSummary> = (async () => {
-        if (!dealId) return dealScoreSummary;
-        try {
-          const fresh = await scoreOneDeal(dealId, row.user_id);
-          console.log(`[sales-coach/analyze/${id}] deal ${dealId} rescored: ${fresh.total}/100`);
-          return {
-            total: fresh.total,
-            reasoning: fresh.reasoning,
-            next_action: fresh.next_action,
-          };
-        } catch (e) {
-          console.warn(`[sales-coach/analyze/${id}] deal rescoring failed:`, e instanceof Error ? e.message : e);
-          return dealScoreSummary;
-        }
-      })();
-
-      const recapP = scoringP.then((freshScore) =>
-        generateMeetingRecap({
-          transcript: transcriptForClaude,
-          audience: "prospect",
-          dealSnapshot: snapshot,
-          dealScore: freshScore,
-          priorAnalyses,
-          meetingTitle: row.meeting_title,
-          meetingStartedAt: row.meeting_started_at,
-          userId: row.user_id,
-          model: recapModel,
-          outputLang,
-        }),
-      );
+      // Le récap s'écrit avec le score stocké : le score de ce call est calculé
+      // plus bas, une fois le meeting "done" (avant, le scoring ne le voit pas),
+      // et affiché en tête du message Slack par sendMeetingRecapSlack.
+      const recapP = generateMeetingRecap({
+        transcript: transcriptForClaude,
+        audience: "prospect",
+        dealSnapshot: snapshot,
+        dealScore: dealScoreSummary,
+        priorAnalyses,
+        meetingTitle: row.meeting_title,
+        meetingStartedAt: row.meeting_started_at,
+        userId: row.user_id,
+        model: recapModel,
+        outputLang,
+      });
 
       const [coachingResult, recapResult] = await Promise.all([coachingP, recapP]);
       analysis = coachingResult;
@@ -523,9 +509,10 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
     await db.from("sales_coach_analyses").update(doneUpdate).eq("id", id);
 
     // Le meeting est maintenant `done` : on rescore le deal ET on persiste, pour
-    // que KUNA, Next move et Path to close l'intègrent sans attendre un Rescore
+    // que KUNA, score BANT et Next move l'intègrent sans attendre un Rescore
     // manuel ou le cron. Le rescore lancé plus haut ne sert qu'au récap et ne
     // voyait pas encore ce meeting (filtre status = done).
+    let recapScore: RecapDealScore | null = null;
     if (dealId && audience === "prospect") {
       let fresh: Awaited<ReturnType<typeof scoreOneDeal>> | null = null;
       try {
@@ -541,6 +528,37 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
       // cartes "TEST - " sont écrites dans HubSpot.
       const flow = await runCardFlowAfterAnalysis(id, fresh);
       console.log(`[sales-coach/analyze/${id}] card flow: ${flow.status}${flow.detail ? ` (${flow.detail})` : ""}`);
+      // Score affiché en tête du récap : celui de ce call, même s'il attend une
+      // confirmation (il est alors présenté comme proposé, rien n'est appliqué).
+      if (fresh) {
+        recapScore = {
+          bant: fresh.bant,
+          kuna: fresh.kuna,
+          notes: Object.fromEntries(fresh.components.filter((c) => c.key && c.note).map((c) => [c.key as string, c.note as string])),
+          previousTotal: previousBantTotal,
+          pending: flow.status === "confirmation_requested",
+        };
+        // Ce que ce meeting a changé au score du deal : vue "Meetings on this
+        // account" de la fiche deal et outil get_account_meetings. Colonne de
+        // supabase/migrations/sales_coach_no_deal.sql, écriture tolérante.
+        const before = typeof dealScoreSummary?.total === "number" ? Math.round(dealScoreSummary.total) : null;
+        const { error: changeErr } = await db
+          .from("sales_coach_analyses")
+          .update({
+            deal_score_change: {
+              before,
+              model_before: before === null ? null : previousBantTotal !== null ? SCORE_MODEL : "v1",
+              band_before: before === null ? null : scoreBand(before),
+              after: Math.round(fresh.total),
+              model: SCORE_MODEL,
+              band: scoreBand(fresh.total),
+              pending: flow.status === "confirmation_requested",
+              scored_at: new Date().toISOString(),
+            },
+          })
+          .eq("id", id);
+        if (changeErr) console.warn(`[sales-coach/analyze/${id}] deal_score_change not saved:`, changeErr.message);
+      }
     }
 
     // Sales-coach Slack (DM coaching) - tire pour prospect ET client si
@@ -570,7 +588,7 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
     // Meeting recap Slack — fires for both audiences. Routing/safety handled
     // inside (defaults to test mode via SLACK_MODE).
     if (recap) {
-      const recapSlackRes = await sendMeetingRecapSlack(db, id).catch((e) => ({
+      const recapSlackRes = await sendMeetingRecapSlack(db, id, { dealScore: recapScore }).catch((e) => ({
         ok: false,
         error: e instanceof Error ? e.message : String(e),
       }));

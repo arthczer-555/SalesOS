@@ -13,6 +13,7 @@ import {
   Check,
   ChevronDown,
   Sparkles,
+  ExternalLink,
 } from "lucide-react";
 import {
   type DealScore,
@@ -28,15 +29,15 @@ import { engagementTypeBadge, timeAgo } from "../_helpers";
 import { DealLinkedinCard } from "./deal-linkedin-card";
 import { DealNewsCard } from "./deal-news-card";
 import { DealEventsTimeline } from "./deal-timeline-card";
-import { DealKunaCard } from "./deal-kuna-card";
-import { DealHeaderSummary, DealScoreDetails } from "./deal-header-summary";
-import { DealNextMove, DealPathToClose } from "./deal-path-to-close";
+import { DealAccountMeetings } from "./deal-account-meetings";
+import { DealBantCard, DealHeaderSummary, ScorePill } from "./deal-header-summary";
+import { DealNextMove } from "./deal-next-move";
 import { DealCoachChat } from "./deal-coach-chat";
+import { COMPACT_BAR_STYLE, useCompactHeader } from "./use-compact-header";
 import {
   DealCommitteeCard,
   DealRetroplanningCard,
   DealStageStepper,
-  DealThreadingCard,
 } from "./deal-strategy-cards";
 
 interface Props {
@@ -64,7 +65,6 @@ export function DealDetailPanel({
   const [analyzing, setAnalyzing] = React.useState(false);
   const [analysisStale, setAnalysisStale] = React.useState(false);
   const [analyzeError, setAnalyzeError] = React.useState("");
-  const [showScoreDetails, setShowScoreDetails] = React.useState(false);
   const [showEngagements, setShowEngagements] = React.useState(false);
   const [engagementsShown, setEngagementsShown] = React.useState(5);
   // Pop-up "Discuss this deal" (CoachelloAI ciblé sur le deal, dossier complet).
@@ -85,17 +85,21 @@ export function DealDetailPanel({
     goLiveDate: string | null;
   } | null>(null);
 
+  // En-tête compact qui scrolle avec le contenu ; une barre de 44 px le
+  // remplace dès qu'il passe sous elle.
+  const { scrollRef, headerRef, compact: compactBar } = useCompactHeader(details?.id ?? null, !loading && !!details);
+
   React.useEffect(() => {
     setAnalysis(null);
     setAnalysisStale(false);
     setAnalyzeError("");
     setAnalyzing(false);
-    setShowScoreDetails(false);
     setShowEngagements(false);
     setEngagementsShown(5);
     setCoachOpen(false);
     setLocalScore(null);
   }, [details?.id]);
+
 
   // À l'ouverture du deal, on récupère l'analyse précédente si elle existe.
   // Permet d'afficher instantanément la dernière analyse sans bouton.
@@ -225,9 +229,12 @@ export function DealDetailPanel({
             ? `Score kept at ${data.total}: it is synced with HubSpot and only changes after a call. Recomputed now: ${data.recomputedTotal}. Qualification and next move are refreshed.`
             : null,
         );
+      } else {
+        // Score non calculé (sortie IA incomplète...) : le précédent est gardé, on le dit.
+        setRescoreNote(`Rescore failed: ${data.error ?? r.statusText}. The previous score is kept.`);
       }
-    } catch {
-      /* ignore */
+    } catch (e) {
+      setRescoreNote(`Rescore failed: ${e instanceof Error ? e.message : "network error"}. The previous score is kept.`);
     } finally {
       setRescoring(false);
     }
@@ -273,6 +280,22 @@ export function DealDetailPanel({
   const amountNum = parseFloat(details.amount);
   const companyName = details.company?.name || details.dealname;
 
+  const metaParts = [
+    !stepperVisible && stageLabel ? (
+      <span key="stage" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <span style={{ width: 8, height: 8, borderRadius: "50%", background: color }} />
+        <span style={{ fontWeight: 500, color: COLORS.ink1 }}>{stageLabel}</span>
+      </span>
+    ) : null,
+    details.company?.industry ? <span key="industry">{details.company.industry.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase())}</span> : null,
+    details.company?.employees ? <span key="employees">{parseInt(details.company.employees, 10).toLocaleString("en-GB")} employees</span> : null,
+    details.ownerName ? <span key="owner">{details.ownerName}</span> : null,
+  ]
+    .filter(Boolean)
+    .flatMap((el, i) => (i === 0 ? [el] : [<span key={`sep-${i}`} aria-hidden="true">·</span>, el]));
+
+  const hubspotUrl = `https://app.hubspot.com/contacts/_/deal/${details.id}`;
+
   return (
     <div
       style={{
@@ -283,221 +306,115 @@ export function DealDetailPanel({
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
+        position: "relative",
       }}
     >
-      {/* Header */}
-      <div
-        style={{
-          padding: "16px 20px 14px",
-          background: COLORS.bgCard,
-          borderBottom: `1px solid ${COLORS.line}`,
-          display: "flex",
-          flexDirection: "column",
-          gap: 14,
-        }}
-      >
-      <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
-        <CompanyAvatar name={companyName} size={48} rounded="md" />
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <h2
-            style={{
-              fontSize: 18,
-              fontWeight: 700,
-              color: COLORS.ink0,
-              margin: 0,
-              letterSpacing: "-0.01em",
-              lineHeight: 1.2,
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-            }}
-          >
+      {/* Barre collante (44 px) : apparaît quand l'en-tête compact sort de la
+          vue. En surimpression, pour ne pas faire sauter le contenu. */}
+      {compactBar && (
+        <div style={COMPACT_BAR_STYLE}>
+          <CompanyAvatar name={companyName} size={24} rounded="md" />
+          <span style={{ fontSize: 14, fontWeight: 600, color: COLORS.ink0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
             {details.dealname}
-          </h2>
-          {/* La forme /_/ laisse HubSpot résoudre le portail actif : pas de
-              dépendance à une variable d'environnement. */}
-          <a
-            href={`https://app.hubspot.com/contacts/_/deal/${details.id}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ fontSize: 11, color: COLORS.ink3, textDecoration: "none" }}
-            title="Open this deal in HubSpot"
-          >
-            Open in HubSpot ↗
-          </a>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              marginTop: 4,
-              fontSize: 12,
-              color: COLORS.ink2,
-              flexWrap: "wrap",
-            }}
-          >
-            {/* Montant et close date sont dans la ligne de résumé, l'étape dans
-                le stepper : ici l'étape ne s'affiche que hors Sales Pipeline. */}
-            {[
-              !stepperVisible && stageLabel ? (
-                <span key="stage" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: "50%", background: color }} />
-                  <span style={{ fontWeight: 500, color: COLORS.ink1 }}>{stageLabel}</span>
-                </span>
-              ) : null,
-              details.company?.industry ? <span key="industry">{details.company.industry.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase())}</span> : null,
-              details.company?.employees ? <span key="employees">{parseInt(details.company.employees, 10).toLocaleString("en-GB")} employees</span> : null,
-              details.ownerName ? <span key="owner">Owner {details.ownerName}</span> : null,
-            ]
-              .filter(Boolean)
-              .flatMap((el, i) => (i === 0 ? [el] : [<span key={`sep-${i}`} aria-hidden="true">·</span>, el]))}
+          </span>
+          {activeScore && <ScorePill total={activeScore.total} size="sm" />}
+          <span style={{ fontSize: 12, color: COLORS.ink3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
+            {[stageLabel, amountNum > 0 ? `${(amountNum / 1000).toFixed(0)}k€` : null].filter(Boolean).join(" · ")}
+          </span>
+          <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <DiscussButton onClick={() => setCoachOpen(true)} label="Discuss" />
+            <RescoreButton onClick={rescore} rescoring={rescoring} scoredAt={activeScoredAt} iconOnly />
+            <IconButton icon={X} aria-label="Close" onClick={onClose} variant="ghost" />
           </div>
         </div>
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-          <button
-            type="button"
-            onClick={() => setCoachOpen(true)}
-            aria-haspopup="dialog"
-            title="Chat with CoachelloAI about this deal, with its transcripts, emails and Slack"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 8,
-              padding: "6px 14px 6px 7px",
-              borderRadius: 8,
-              background: COLORS.brandTintSoft,
-              color: COLORS.brand,
-              border: `1px solid ${COLORS.brand}`,
-              cursor: "pointer",
-              fontSize: 13,
-              fontWeight: 600,
-              letterSpacing: "-0.005em",
-              whiteSpace: "nowrap",
-              transition: "background 0.15s",
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = COLORS.brandTint;
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = COLORS.brandTintSoft;
-            }}
-          >
-            <img src="/3d-claude-ai-logo.jpg" alt="" style={{ width: 22, height: 22, borderRadius: 5 }} />
-            Want to discuss this deal?
-          </button>
-          <button
-            type="button"
-            onClick={rescore}
-            disabled={rescoring}
-            aria-label="Rescore this deal"
-            title={activeScoredAt ? `Scored ${timeAgo(activeScoredAt)}` : "Rescore this deal"}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 8,
-              padding: "9px 16px",
-              borderRadius: 8,
-              background: COLORS.ink0,
-              color: "#fff",
-              border: "none",
-              cursor: rescoring ? "default" : "pointer",
-              fontSize: 13,
-              fontWeight: 600,
-              letterSpacing: "-0.005em",
-              opacity: rescoring ? 0.7 : 1,
-              transition: "background 0.15s, opacity 0.15s",
-            }}
-            onMouseEnter={(e) => {
-              if (!rescoring) e.currentTarget.style.background = COLORS.ink1;
-            }}
-            onMouseLeave={(e) => {
-              if (!rescoring) e.currentTarget.style.background = COLORS.ink0;
-            }}
-          >
-            {rescoring ? (
-              <RefreshCw size={14} className="animate-spin" />
-            ) : (
-              <Zap size={14} />
-            )}
-            {rescoring ? "Scoring…" : "Rescore"}
-          </button>
-          <span style={{ width: 1, height: 22, background: COLORS.line, margin: "0 2px" }} />
-          <IconButton icon={X} aria-label="Close" onClick={onClose} variant="ghost" />
-        </div>
-      </div>
-      {rescoreNote && (
-        <div style={{ margin: "0 0 8px", padding: "8px 12px", borderRadius: 8, background: COLORS.bgSoft, border: `1px solid ${COLORS.line}`, fontSize: 12, color: COLORS.ink2 }}>
-          {rescoreNote}
-        </div>
       )}
-      <DealHeaderSummary
-        score={activeScore}
-        scoredAt={activeScoredAt}
-        detailsOpen={showScoreDetails}
-        onToggleDetails={() => setShowScoreDetails((v) => !v)}
-        onRescore={rescore}
-        rescoring={rescoring}
-        amountNum={isNaN(amountNum) ? 0 : amountNum}
-        closedate={details.closedate}
-        createdate={details.createdate}
-        stageLabel={stageLabel}
-        events={details.events}
-        threading={threading}
-      />
-      {stepperVisible && <DealStageStepper stages={stages} currentStageId={details.dealstage} />}
-      </div>
 
-      {/* Body : score, puis stratégie du deal (Path to close, KUNA, committee,
-          threading, retroplanning), puis les sections historiques. */}
-      <div style={{ flex: 1, overflowY: "auto", padding: "18px 20px" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
-          {showScoreDetails && activeScore && <DealScoreDetails score={activeScore} reasoning={activeReasoning} />}
+      <div ref={scrollRef} style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        {/* En-tête compact (~80 px), qui scrolle avec le contenu. */}
+        <div
+          ref={headerRef}
+          style={{
+            padding: "10px 20px",
+            background: COLORS.bgCard,
+            borderBottom: `1px solid ${COLORS.line}`,
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+            <CompanyAvatar name={companyName} size={32} rounded="md" />
+            <h2
+              style={{
+                fontSize: 15,
+                fontWeight: 700,
+                color: COLORS.ink0,
+                margin: 0,
+                letterSpacing: "-0.01em",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                minWidth: 0,
+                flexShrink: 1,
+              }}
+            >
+              {details.dealname}
+            </h2>
+            {/* La forme /_/ laisse HubSpot résoudre le portail actif : pas de
+                dépendance à une variable d'environnement. */}
+            <a
+              href={hubspotUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Open this deal in HubSpot"
+              title="Open this deal in HubSpot"
+              style={{ display: "inline-flex", color: COLORS.ink3, flexShrink: 0 }}
+            >
+              <ExternalLink size={13} />
+            </a>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: COLORS.ink2, whiteSpace: "nowrap", overflow: "hidden", minWidth: 0, flexShrink: 2 }}>
+              {metaParts}
+            </div>
+            <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              <DiscussButton onClick={() => setCoachOpen(true)} label="Discuss this deal" />
+              <RescoreButton onClick={rescore} rescoring={rescoring} scoredAt={activeScoredAt} />
+              <IconButton icon={X} aria-label="Close" onClick={onClose} variant="ghost" />
+            </div>
+          </div>
+          <div style={{ paddingLeft: 42 }}>
+            <DealHeaderSummary
+              score={activeScore}
+              scoredAt={activeScoredAt}
+              onRescore={rescore}
+              rescoring={rescoring}
+              amountNum={isNaN(amountNum) ? 0 : amountNum}
+              closedate={details.closedate}
+              createdate={details.createdate}
+              stageLabel={stageLabel}
+              events={details.events}
+              threading={threading}
+              trailing={stepperVisible ? <DealStageStepper stages={stages} currentStageId={details.dealstage} compact /> : undefined}
+            />
+          </div>
+          {rescoreNote && (
+            <div style={{ padding: "8px 12px", borderRadius: 8, background: COLORS.bgSoft, border: `1px solid ${COLORS.line}`, fontSize: 12, color: COLORS.ink2 }}>
+              {rescoreNote}
+            </div>
+          )}
+        </div>
 
-          {/* Next move en tête (action + étapes) ; son bouton ouvre la pop-up de discussion. */}
+          {/* Body : score BANT (avec le KUNA dépliable), next move, committee
+              et retroplanning, puis les sections historiques. */}
+          <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0, padding: "18px 20px" }}>
+          <DealBantCard score={activeScore} kuna={activeKuna} reasoning={activeReasoning} onRescore={rescore} rescoring={rescoring} />
+
+          {/* Next move juste sous le score ; son bouton ouvre la pop-up de discussion. */}
           {(activeNextMove || activeNextAction) && (
             <DealNextMove move={activeNextMove} text={activeNextAction} onAsk={() => setCoachOpen(true)} />
           )}
 
-          {/* Stratégie du deal : Path to close */}
-          {activeKuna ? (
-            <DealPathToClose kuna={activeKuna} activeThreads={threading.active.length} />
-          ) : (
-            <Card padding={20} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <span style={{ fontSize: 15, fontWeight: 600, color: COLORS.ink0 }}>KUNA qualification not generated yet</span>
-              <span style={{ fontSize: 13, color: COLORS.ink2, lineHeight: 1.5 }}>
-                Rescore this deal to read the budget, decision date, Economic Buyer, buying committee and 7 other dimensions from the exchanges.
-              </span>
-              <button
-                type="button"
-                onClick={rescore}
-                disabled={rescoring}
-                style={{
-                  alignSelf: "flex-start",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  padding: "8px 14px",
-                  borderRadius: 8,
-                  border: "none",
-                  background: COLORS.ink0,
-                  color: "#fff",
-                  fontSize: 13,
-                  fontWeight: 600,
-                  cursor: rescoring ? "default" : "pointer",
-                  opacity: rescoring ? 0.7 : 1,
-                }}
-              >
-                {rescoring ? <RefreshCw size={13} className="animate-spin" /> : <Zap size={13} />}
-                {rescoring ? "Scoring…" : "Rescore"}
-              </button>
-            </Card>
-          )}
-
-          {activeKuna && <DealKunaCard kuna={activeKuna} scoredAt={activeScoredAt} />}
-
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 14, alignItems: "start" }}>
-            {activeCommittee && <DealCommitteeCard committee={activeCommittee} />}
-            <DealThreadingCard threading={threading} />
+            <DealCommitteeCard committee={activeCommittee} threading={threading} />
             <DealRetroplanningCard goLiveDate={activeGoLive} />
           </div>
 
@@ -511,6 +428,10 @@ export function DealDetailPanel({
               ...(analysis?.evenements_cles ?? []),
             ]}
           />
+
+          {/* Tous les meetings Claap du compte : note de coaching, score du deal
+              avant / après chaque meeting, bande (lib/deals/account-meetings.ts). */}
+          {details.id && <DealAccountMeetings dealId={details.id} />}
 
           {/* Deep AI analysis — prominent CTA in Coachello brand (placed right under the score) */}
           {!analysis && (
@@ -736,6 +657,82 @@ export function DealDetailPanel({
         onClose={() => setCoachOpen(false)}
       />
     </div>
+  );
+}
+
+// Boutons de l'en-tête, partagés par l'en-tête compact et la barre collante.
+function DiscussButton({ onClick, label }: { onClick: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-haspopup="dialog"
+      title="Chat with CoachelloAI about this deal, with its transcripts, emails and Slack"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 6,
+        height: 30,
+        padding: "0 11px 0 6px",
+        borderRadius: 8,
+        background: COLORS.brandTintSoft,
+        color: COLORS.brand,
+        border: `1px solid ${COLORS.brand}`,
+        cursor: "pointer",
+        fontSize: 12.5,
+        fontWeight: 600,
+        whiteSpace: "nowrap",
+        transition: "background 0.15s",
+      }}
+      onMouseEnter={(e) => {
+        e.currentTarget.style.background = COLORS.brandTint;
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.style.background = COLORS.brandTintSoft;
+      }}
+    >
+      <img src="/3d-claude-ai-logo.jpg" alt="" style={{ width: 18, height: 18, borderRadius: 4 }} />
+      {label}
+    </button>
+  );
+}
+
+function RescoreButton({ onClick, rescoring, scoredAt, iconOnly = false }: { onClick: () => void; rescoring: boolean; scoredAt: string | null; iconOnly?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={rescoring}
+      aria-label="Rescore this deal"
+      title={scoredAt ? `Scored ${timeAgo(scoredAt)}` : "Rescore this deal"}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 6,
+        height: 30,
+        width: iconOnly ? 30 : undefined,
+        padding: iconOnly ? 0 : "0 12px",
+        borderRadius: 8,
+        background: COLORS.ink0,
+        color: "#fff",
+        border: "none",
+        cursor: rescoring ? "default" : "pointer",
+        fontSize: 12.5,
+        fontWeight: 600,
+        opacity: rescoring ? 0.7 : 1,
+        transition: "background 0.15s, opacity 0.15s",
+      }}
+      onMouseEnter={(e) => {
+        if (!rescoring) e.currentTarget.style.background = COLORS.ink1;
+      }}
+      onMouseLeave={(e) => {
+        if (!rescoring) e.currentTarget.style.background = COLORS.ink0;
+      }}
+    >
+      {rescoring ? <RefreshCw size={13} className="animate-spin" /> : <Zap size={13} />}
+      {iconOnly ? null : rescoring ? "Scoring…" : "Rescore"}
+    </button>
   );
 }
 

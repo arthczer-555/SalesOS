@@ -3,13 +3,15 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ListFilter, X } from "lucide-react";
 import type { DealScore } from "@/lib/deal-scoring";
+import { scoreBand, type ScoreBand } from "@/lib/deals/bant";
 import { COLORS } from "@/lib/design/tokens";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
 export type ActivityFilter = "all" | "active_7" | "active_30" | "inactive_14" | "inactive_30" | "dormant_90";
 export type StartedFilter = "all" | "this_month" | "this_quarter" | "this_year" | "custom";
-export type ScoreTier = "hot" | "warm" | "cold" | "unscored";
+// Bandes du score (seuils du workflow HubSpot [PIPE] 01, lib/deals/bant.ts).
+export type ScoreTier = ScoreBand | "unscored";
 export type AmountBand = "lt_10k" | "10k_50k" | "50k_100k" | "gt_100k";
 
 export type OwnerMode = "mine" | "all";
@@ -62,9 +64,10 @@ const STARTED_LABELS: Record<StartedFilter, string> = {
 };
 
 const SCORE_LABELS: Record<ScoreTier, string> = {
-  hot: "Hot (≥ 80)",
-  warm: "Warm (60–79)",
-  cold: "Cold (< 60)",
+  qualified: "Qualified (≥ 80)",
+  high: "High (60–79)",
+  medium: "Medium (40–59)",
+  low: "Low (< 40)",
   unscored: "Unscored",
 };
 
@@ -123,7 +126,7 @@ export function applyDealFilters<T extends DealLike>(deals: T[], f: DealFilters)
 
     // Score tier
     if (f.scoreTiers.length > 0) {
-      const tier: ScoreTier = !d.score ? "unscored" : d.score.total >= 80 ? "hot" : d.score.total >= 60 ? "warm" : "cold";
+      const tier: ScoreTier = !d.score ? "unscored" : scoreBand(d.score.total);
       if (!f.scoreTiers.includes(tier)) return false;
     }
 

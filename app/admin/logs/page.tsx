@@ -19,9 +19,11 @@ const PRICING: Record<string, { input: number; output: number }> = {
 };
 const DEFAULT_PRICE = { input: 1, output: 5 };
 
-function cost(model: string, input: number, output: number) {
+// Appels passés par la Batch API (feature suffixée _batch) : -50 % sur les tokens.
+function cost(model: string, input: number, output: number, feature?: string | null) {
   const p = PRICING[model] ?? DEFAULT_PRICE;
-  return (input / 1_000_000) * p.input + (output / 1_000_000) * p.output;
+  const factor = feature?.endsWith("_batch") ? 0.5 : 1;
+  return ((input / 1_000_000) * p.input + (output / 1_000_000) * p.output) * factor;
 }
 
 const FEATURE_LABELS: Record<string, string> = {
@@ -40,6 +42,7 @@ const FEATURE_LABELS: Record<string, string> = {
   deals_loss_analyze:      "Deals - Loss analysis",
   deals_email:             "Deals - Email",
   deals_score:             "Deals - Score",
+  deals_score_batch:       "Deals - Score (bi-monthly batch, -50%)",
   conversations:           "Chat - Auto title (Haiku)",
   clients_enrich_fields:   "Clients - 30 fields extraction",
   clients_coach_brief:     "Clients - Coach brief",
@@ -98,7 +101,7 @@ export default async function AdminLogsPage() {
     cur.calls++;
     cur.inputTokens += log.input_tokens;
     cur.outputTokens += log.output_tokens;
-    cur.costUsd += cost(log.model, log.input_tokens, log.output_tokens);
+    cur.costUsd += cost(log.model, log.input_tokens, log.output_tokens, log.feature);
     if (log.created_at > cur.lastSeen) cur.lastSeen = log.created_at;
     if (log.feature) cur.features.add(log.feature);
     byUser.set(key, cur);
@@ -113,7 +116,7 @@ export default async function AdminLogsPage() {
     cur.calls++;
     cur.inputTokens += log.input_tokens;
     cur.outputTokens += log.output_tokens;
-    cur.costUsd += cost(log.model, log.input_tokens, log.output_tokens);
+    cur.costUsd += cost(log.model, log.input_tokens, log.output_tokens, log.feature);
     byFeature.set(key, cur);
   }
 
@@ -144,7 +147,7 @@ export default async function AdminLogsPage() {
       ? (userMap.get(l.user_id)?.name ?? userMap.get(l.user_id)?.email ?? l.user_id)
       : SYSTEM_USER_LABEL,
     featureLabel: FEATURE_LABELS[l.feature ?? ""] ?? l.feature ?? "—",
-    costUsd: cost(l.model, l.input_tokens, l.output_tokens),
+    costUsd: cost(l.model, l.input_tokens, l.output_tokens, l.feature),
   }));
 
   return (

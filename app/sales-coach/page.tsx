@@ -20,10 +20,16 @@ function SalesCoachInner() {
   const [ownerFilter, setOwnerFilter] = useState<"mine" | "all">("mine");
   const [dateFrom, setDateFrom] = useState<string>("");
   const [dateTo, setDateTo] = useState<string>("");
-  const { analyses, isAdmin, isLoading, error, reload } = useSalesCoachList(ownerFilter, {
-    from: dateFrom || undefined,
-    to: dateTo || undefined,
-  });
+  // Filtre Company (id HubSpot de la société), lisible dans l'URL : ?company=<id>.
+  const [companyFilter, setCompanyFilter] = useState<string>(searchParams.get("company") ?? "");
+  const { analyses, isAdmin, companies, isLoading, error, reload } = useSalesCoachList(
+    ownerFilter,
+    {
+      from: dateFrom || undefined,
+      to: dateTo || undefined,
+    },
+    companyFilter || undefined,
+  );
   const [selectedId, setSelectedId] = useState<string | null>(initialId);
   const [searchQuery, setSearchQuery] = useState("");
   const [backfillOpen, setBackfillOpen] = useState(false);
@@ -194,6 +200,9 @@ function SalesCoachInner() {
               dateTo={dateTo}
               onDateFromChange={setDateFrom}
               onDateToChange={setDateTo}
+              companies={companies}
+              companyFilter={companyFilter}
+              onCompanyFilterChange={setCompanyFilter}
             />
           )}
         </div>

@@ -21,9 +21,17 @@ export const KUNA_DIMENSIONS = [
 export type KunaKey = (typeof KUNA_DIMENSIONS)[number]["key"];
 export type KunaStatus = "K" | "U" | "N" | "A";
 
+/**
+ * Base d'une hypothèse (statut A) : "prospect" = dit par le prospect mais pas
+ * validé (compte pour moitié dans le score BANT), "internal" = déduit par nous
+ * (champ CRM, interprétation : ne compte pas). Absent pour K, U et N.
+ */
+export type KunaBasis = "prospect" | "internal";
+
 export interface KunaEntry {
   key: KunaKey;
   status: KunaStatus;
+  basis?: KunaBasis;
   evidence: string;
   source: string | null;
   action: string;
@@ -117,6 +125,15 @@ const COMMITTEE_STATUSES: CommitteeStatus[] = ["talked", "known", "unknown"];
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
+// Base d'un A : celle donnée par l'IA, sinon déduite de la source (KUNA stockés
+// avant le score BANT) : pas de source ou "CRM" = déduction interne.
+function basisOf(status: KunaStatus, rawBasis: unknown, source: string | null): KunaBasis | undefined {
+  if (status !== "A") return undefined;
+  const b = str(rawBasis).toLowerCase();
+  if (b === "prospect" || b === "internal") return b;
+  return !source || /^crm\b/i.test(source) ? "internal" : "prospect";
+}
+
 // Sortie IA -> 10 entrées dans l'ordre canonique. null si l'IA n'a rien renvoyé
 // d'exploitable (ancien format, JSON tronqué) : l'UI affiche alors "Rescore".
 export function sanitizeKuna(raw: unknown): KunaEntry[] | null {
@@ -131,16 +148,37 @@ export function sanitizeKuna(raw: unknown): KunaEntry[] | null {
   if (byKey.size === 0) return null;
   return KUNA_DIMENSIONS.map(({ key }) => {
     const item = byKey.get(key) ?? {};
-    const status = str(item.status).toUpperCase() as KunaStatus;
-    const source = str(item.source);
+    const rawStatus = str(item.status).toUpperCase() as KunaStatus;
+    const status: KunaStatus = STATUSES.includes(rawStatus) ? rawStatus : "U";
+    const rawSource = str(item.source);
+    const source = rawSource && rawSource.toLowerCase() !== "null" ? rawSource : null;
+    const basis = basisOf(status, item.basis, source);
     return {
       key,
-      status: STATUSES.includes(status) ? status : "U",
+      status,
+      ...(basis ? { basis } : {}),
       evidence: str(item.evidence),
-      source: source && source.toLowerCase() !== "null" ? source : null,
+      source,
       action: str(item.action),
     };
   });
+}
+
+/**
+ * Nombre de critères notés par le score BANT que l'IA a vraiment renvoyés
+ * (clé et statut valides). Sous 8, le score n'est pas calculé : on garde le
+ * précédent plutôt que d'écrire un chiffre fondé sur des trous.
+ */
+export function countScoredKunaEntries(raw: unknown, scoredKeys: readonly string[]): number {
+  if (!Array.isArray(raw)) return 0;
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const k = str((item as Record<string, unknown>).key);
+    const st = str((item as Record<string, unknown>).status).toUpperCase() as KunaStatus;
+    if (scoredKeys.includes(k) && STATUSES.includes(st)) seen.add(k);
+  }
+  return seen.size;
 }
 
 export function sanitizeCommittee(raw: unknown): DealCommittee | null {
@@ -182,7 +220,9 @@ export function reconcileKunaWithCommittee(
   if (!kuna || !committee) return kuna;
   const eb = committee.members.find((m) => m.role === "economic_buyer");
   if (eb?.status === "talked") return kuna;
-  return kuna.map((e) => (e.key === "economic_buyer" && e.status === "K" ? { ...e, status: "A" } : e));
+  // Nommé mais jamais rencontré = dit par le prospect ; sinon simple déduction.
+  const basis: KunaBasis = eb?.status === "known" ? "prospect" : "internal";
+  return kuna.map((e) => (e.key === "economic_buyer" && e.status === "K" ? { ...e, status: "A", basis } : e));
 }
 
 export function sanitizeGoLiveDate(raw: unknown): string | null {
@@ -228,10 +268,11 @@ export function flattenNextMove(m: NextMove): string {
   return m.steps.length > 0 ? `${m.action.replace(/[.\s]+$/, "")} : ${m.steps.join(" ; ")}` : m.action;
 }
 
-// ─── Path to close ─────────────────────────────────────────────────────────
-// Un deal est "forecastable" quand les 4 conditions sont vraies. Threading :
-// 3 contacts actifs pour tous les deals ; 2 = threading moyen (orange), qui ne
-// compte pas encore comme condition remplie (convention CoachelloHQ, README).
+// ─── Threading ──────────────────────────────────────────────────────────────
+// 3 contacts actifs pour tous les deals ; 2 = threading moyen (orange). Affiché
+// dans le buying committee, hors score (convention CoachelloHQ, README). Le
+// "Path to close" (budget, date, EB, threading) a été remplacé par le score
+// BANT le 30/11/2026 (lib/deals/bant.ts).
 
 export const TARGET_THREADS = 3;
 
@@ -240,59 +281,6 @@ export type ConditionLevel = "met" | "partial" | "missing";
 export function threadsLevel(activeThreads: number): ConditionLevel {
   if (activeThreads >= TARGET_THREADS) return "met";
   return activeThreads === TARGET_THREADS - 1 ? "partial" : "missing";
-}
-
-export interface CloseCondition {
-  key: "budget" | "decision_date" | "economic_buyer" | "threads";
-  title: string;
-  met: boolean;
-  level: ConditionLevel;
-  // Statut KUNA de la dimension, ou "n/m" pour le threading.
-  chip: string;
-  chipStatus: KunaStatus | "threads";
-  state: string;
-  now: string;
-  action: string;
-}
-
-export function pathToClose(kuna: KunaEntry[], activeThreads: number): CloseCondition[] {
-  const get = (key: KunaKey) => kuna.find((e) => e.key === key);
-  const fromKuna = (key: "budget" | "decision_date" | "economic_buyer", title: string): CloseCondition => {
-    const e = get(key);
-    const status = e?.status ?? "U";
-    return {
-      key,
-      title,
-      met: status === "K",
-      level: status === "K" ? "met" : "missing",
-      chip: status,
-      chipStatus: status,
-      state: KUNA_STATUS_LABELS[status],
-      now: e?.evidence ?? "",
-      action: e?.action ?? "",
-    };
-  };
-  const level = threadsLevel(activeThreads);
-  return [
-    fromKuna("budget", "Budget confirmed"),
-    fromKuna("decision_date", "Decision date"),
-    fromKuna("economic_buyer", "Economic Buyer met"),
-    {
-      key: "threads",
-      title: `${TARGET_THREADS} active contacts`,
-      met: level === "met",
-      level,
-      chip: `${activeThreads}/${TARGET_THREADS}`,
-      chipStatus: "threads",
-      state: level === "met" ? "Multi-threaded" : level === "partial" ? "Medium threading" : activeThreads === 1 ? "Single thread" : "No active contact",
-      now: `${activeThreads} contact${activeThreads > 1 ? "s" : ""} replied in the last 30 days.`,
-      action: level === "met"
-        ? "Keep every thread warm."
-        : level === "partial"
-          ? "Get a third person involved, ideally close to the Economic Buyer."
-          : "Ask the champion to introduce more people.",
-    },
-  ];
 }
 
 // ─── Retroplanning ─────────────────────────────────────────────────────────

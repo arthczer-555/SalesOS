@@ -753,6 +753,7 @@ export default function AnalysisDetail({ analysisId, onSlackSent, onDeleted }: P
         meetingStartedAt={detail.meeting_started_at}
         recorderEmail={detail.recorder_email}
         participants={detail.participants}
+        noDealCheck={detail.no_deal_check ?? null}
         onResolved={reload}
         onDeleted={() => onDeleted?.()}
       />

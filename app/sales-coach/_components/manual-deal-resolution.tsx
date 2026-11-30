@@ -13,6 +13,7 @@ import { COLORS } from "@/lib/design/tokens";
 import type { MeetingParticipant } from "@/lib/hooks/use-sales-coach";
 import { useToast } from "@/components/ui/toast";
 import { DealPicker, type DealSearchResult } from "./deal-picker";
+import { noDealCheckSummary, type NoDealCheck } from "@/lib/sales-coach/no-deal-labels";
 
 interface Props {
   analysisId: string;
@@ -20,6 +21,8 @@ interface Props {
   meetingStartedAt: string | null;
   recorderEmail: string | null;
   participants: MeetingParticipant[] | null;
+  /** Vérification "meeting sans carte" (lib/sales-coach/no-deal.ts) : ce qui est parti ou non sur Slack. */
+  noDealCheck?: NoDealCheck | null;
   onResolved: () => void;
   onDeleted: () => void;
 }
@@ -30,9 +33,11 @@ export function ManualDealResolution({
   meetingStartedAt,
   recorderEmail,
   participants,
+  noDealCheck,
   onResolved,
   onDeleted,
 }: Props) {
+  const slackLine = noDealCheckSummary(noDealCheck);
   const [choice, setChoice] = useState<"unset" | "yes" | "no">("unset");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -123,6 +128,11 @@ export function ManualDealResolution({
             domain, title, semantic search: all empty). Indicate whether this meeting is linked to a deal
             to start the analysis, or delete it.
           </p>
+          {slackLine && (
+            <p style={{ fontSize: 12, color: "#9a3412", margin: "8px 0 0", lineHeight: 1.5 }}>
+              <strong>Slack:</strong> {slackLine}
+            </p>
+          )}
 
           {/* Récap meeting */}
           <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid #fed7aa", fontSize: 12, color: "#7c2d12", lineHeight: 1.7 }}>

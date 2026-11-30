@@ -7,7 +7,7 @@ import type { DealRow, StageBenchmark } from "@/lib/deal-review/types";
 import { COLORS, RADIUS, SHADOWS } from "@/lib/design/tokens";
 import { ScoreBadge } from "@/components/ui/score-badge";
 import { stageColor } from "@/app/deals/_helpers";
-import { reliabilityColor } from "@/lib/deal-scoring";
+import { reliabilityColor, scoreBadge } from "@/lib/deal-scoring";
 import {
   contactColor,
   dealAlerts,
@@ -39,7 +39,7 @@ function columns(showOwner: boolean): Column[] {
     ...(showOwner ? [{ key: "ownerName" as SortKey, label: "AE", align: "left" as const, width: 92 }] : []),
     { key: "stageOrder", label: "Stage", align: "left", width: 176 },
     { key: "amount", label: "Amount", align: "right", width: 88, title: "HubSpot amount, empty on part of the pipeline" },
-    { key: "score", label: "Score", align: "right", width: 92, title: "AI score /100 (CoachelloHQ)" },
+    { key: "score", label: "Score", align: "right", width: 92, title: "BANT qualification score /100 (CoachelloHQ)" },
     {
       key: "touchPoints",
       label: "Touch pts",
@@ -273,7 +273,18 @@ export function DealTable({
                 {/* Note IA + fiabilité de la qualification */}
                 <td style={{ padding: "9px 12px", textAlign: "right", whiteSpace: "nowrap" }}>
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                    <ScoreBadge value={d.score} scale={100} size="sm" />
+                    {d.score != null ? (
+                      // Couleur de la bande BANT (40 / 60 / 80), comme la page Deals.
+                      <span
+                        title={scoreBadge(d.score).label}
+                        style={{ display: "inline-flex", alignItems: "center", padding: "1px 6px", borderRadius: 999, background: scoreBadge(d.score).bg, color: scoreBadge(d.score).text, fontSize: 10, fontWeight: 600, lineHeight: 1.2 }}
+                      >
+                        {Math.round(d.score)}
+                        <span style={{ opacity: 0.7, marginLeft: 2 }}>/100</span>
+                      </span>
+                    ) : (
+                      <ScoreBadge value={null} scale={100} size="sm" />
+                    )}
                     {d.reliability != null && (
                       <span
                         title={`${d.reliability}/5 qualification properties filled in`}

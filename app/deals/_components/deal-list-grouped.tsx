@@ -3,20 +3,13 @@
 import * as React from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { scoreBadge } from "@/lib/deal-scoring";
+import { SCORE_BAND_LABELS } from "@/lib/deals/bant";
 import { COLORS } from "@/lib/design/tokens";
 import type { Deal, LostDeal, Stage } from "../_helpers";
 import { fmt, fmtDate, isOverdue, lostWhen, stageColor } from "../_helpers";
 import { LostStatus } from "./deal-lost-column";
 
 const LOST_GROUP = "__closedlost__";
-
-// Texte des badges assombri pour le contraste (mêmes teintes que scoreBadge).
-const SCORE_TEXT: Record<string, string> = {
-  "High Priority": "#166534",
-  "On Track": "#854d0e",
-  Fragile: "#9a3412",
-  "At Risk": "#b91c1c",
-};
 
 export function DealListGrouped({
   stages,
@@ -159,11 +152,11 @@ export function DealListGrouped({
                               padding: "2px 7px",
                               borderRadius: 999,
                               background: badge.bg,
-                              color: SCORE_TEXT[badge.label] ?? badge.color,
+                              color: badge.text,
                             }}
                           >
                             <span style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{d.score!.total}</span>
-                            {badge.label}
+                            {SCORE_BAND_LABELS[badge.band]}
                           </span>
                         ) : (
                           <span style={{ fontSize: 11, color: COLORS.ink4, fontStyle: "italic", flexShrink: 0 }}>Unscored</span>

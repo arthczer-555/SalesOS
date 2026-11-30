@@ -8,13 +8,13 @@ import {
   slackDay,
 } from "./context-sources";
 import { COMMITTEE_METHOD_PROMPT, KUNA_METHOD_PROMPT } from "./kuna-method";
+import { bantPromptText, isBantComponents } from "./bant";
 import {
   COMMITTEE_ROLES,
   KUNA_STATUS_LABELS,
   TARGET_THREADS,
   computeThreading,
   kunaLabel,
-  pathToClose,
   reconcileKunaWithCommittee,
   sanitizeCommittee,
   sanitizeKuna,
@@ -23,7 +23,7 @@ import {
 } from "./kuna";
 
 // Brief d'un deal pour le chat coach (CoachelloAI ouvert depuis la fiche deal) :
-// ce que la fiche affiche (score, Next move, Path to close, KUNA, committee,
+// ce que la fiche affiche (score BANT, Next move, KUNA, committee,
 // threading, récaps Claap) + la méthode de qualification. Ajouté à la partie
 // dynamique du system prompt : l'agent part de là et creuse avec ses outils.
 
@@ -254,7 +254,10 @@ export async function buildDealCoachBrief(
   const committee = sanitizeCommittee(score?.committee);
   const kuna = reconcileKunaWithCommittee(sanitizeKuna(score?.kuna), committee);
   const nextMove = sanitizeNextMove(score?.next_move);
-  const total = (score?.score as { total?: number } | undefined)?.total;
+  const stored = score?.score as { total?: number; components?: { key?: string; note?: string }[] } | undefined;
+  const total = stored?.total;
+  const storedIsBant = isBantComponents(stored?.components);
+  const bantNotes = Object.fromEntries((storedIsBant ? stored?.components ?? [] : []).filter((c) => c.key && c.note).map((c) => [c.key as string, c.note as string]));
 
   const lines: (string | null)[] = [
     `DEAL EN COURS (fiche ouverte dans CoachelloHQ, deal HubSpot ${dealId})`,
@@ -264,21 +267,17 @@ export async function buildDealCoachBrief(
     `Contacts HubSpot : ${contacts.map((c) => `${[c.firstname, c.lastname].filter(Boolean).join(" ")} - ${c.jobtitle || "?"} <${c.email || "?"}>`).join(" ; ") || "aucun"}`,
     "",
     score
-      ? `Score : ${total ?? "?"}/100 (scoré le ${day(score.scored_at as string | null)})${score.reasoning ? `\n${score.reasoning}` : ""}`
+      ? `Score en service (écrit dans HubSpot, range la carte) : ${total ?? "?"}/100${storedIsBant ? "" : " (ancien modèle de score, remplacé par le BANT au prochain call scoré)"} (scoré le ${day(score.scored_at as string | null)})${score.reasoning ? `\n${score.reasoning}` : ""}`
       : "Score : deal jamais scoré.",
     nextMove
       ? `Next move affiché sur la fiche : ${nextMove.action}${nextMove.by ? ` (échéance ${nextMove.by})` : ""}\n${nextMove.steps.map((s, i) => `  ${i + 1}. ${s}`).join("\n")}${nextMove.why ? `\n  Pourquoi : ${nextMove.why}` : ""}`
       : score?.next_action
         ? `Next move affiché sur la fiche : ${score.next_action}`
         : null,
-    kuna
-      ? `Path to close (4 conditions pour un deal forecastable) : ${pathToClose(kuna, threads)
-          .map((c) => `${c.title} = ${c.met ? "oui" : c.level === "partial" ? "moyen" : "non"} (${c.chip})`)
-          .join(" ; ")}`
-      : null,
+    kuna ? bantPromptText(kuna, bantNotes) : null,
     kuna
       ? `KUNA :\n${kuna
-          .map((k) => `- ${kunaLabel(k.key)} = ${k.status} (${KUNA_STATUS_LABELS[k.status]}) : ${k.evidence || "aucun signal"}${k.source ? ` [${k.source}]` : ""}${k.action ? ` | Action : ${k.action}` : ""}`)
+          .map((k) => `- ${kunaLabel(k.key)} = ${k.status} (${KUNA_STATUS_LABELS[k.status]}${k.basis ? `, ${k.basis === "prospect" ? "dit par le prospect" : "déduit par nous"}` : ""}) : ${k.evidence || "aucun signal"}${k.source ? ` [${k.source}]` : ""}${k.action ? ` | Action : ${k.action}` : ""}`)
           .join("\n")}`
       : "KUNA : pas encore généré (rescore nécessaire).",
     committee

@@ -26,6 +26,16 @@ import {
 } from "./language";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { withForcedTool } from "@/lib/models/compat";
+import {
+  nextBandGap,
+  CRITERION_EVIDENCE_LABELS,
+  CRITERION_GOALS,
+  SCORE_BAND_DISPLAY,
+  SCORE_BAND_LABELS,
+  type BantLevel,
+  type BantScore,
+} from "@/lib/deals/bant";
+import type { KunaEntry } from "@/lib/deals/kuna";
 
 const DEFAULT_RECAP_MODEL = "claude-haiku-4-5-20251001";
 
@@ -326,8 +336,10 @@ function formatRecapMessage(args: {
   recap: MeetingRecap;
   dealId: string | null;
   appUrl: string;
+  /** Bloc score du deal (prospects), inséré sous le sous-titre. */
+  dealScoreLines?: string[];
 }): string {
-  const { audience, lang, companyName, stageDisplay, ownerName, meetingTitle, meetingStartedAt, participantsLabel, recap, dealId, appUrl } = args;
+  const { audience, lang, companyName, stageDisplay, ownerName, meetingTitle, meetingStartedAt, participantsLabel, recap, dealId, appUrl, dealScoreLines } = args;
   const isClient = audience === "client";
 
   // Labels localisés sur la langue du recap (lui-même calé sur la langue du
@@ -373,6 +385,7 @@ function formatRecapMessage(args: {
     headerParts.join("  ·  "),
   ];
   if (subtitleParts.length > 0) lines.push(subtitleParts.join(" · "));
+  if (dealScoreLines && dealScoreLines.length > 0) lines.push(``, ...dealScoreLines);
 
   lines.push(``, participantsLabel ? t.rundownWith(participantsLabel) : t.rundownTeam);
 
@@ -394,6 +407,74 @@ function formatRecapMessage(args: {
   }
 
   return lines.join("\n");
+}
+
+// ─── Score du deal en tête du récap (BANT) ──────────────────────────────────
+
+/** Score du call passé par l'analyse : celui de ce meeting, pas la ligne deal_scores. */
+export interface RecapDealScore {
+  bant: BantScore;
+  kuna: KunaEntry[];
+  /** Une ligne par lettre (bant_notes de l'IA, langue des échanges). */
+  notes: Record<string, string>;
+  /** Score BANT avant ce call (null si inconnu ou ancien score v1). */
+  previousTotal: number | null;
+  /** Rapprochement incertain : le score attend la confirmation du deal. */
+  pending: boolean;
+}
+
+const LEVEL_EMOJI: Record<BantLevel, string> = {
+  strong: ":large_green_circle:",
+  partial: ":large_yellow_circle:",
+  weak: ":red_circle:",
+};
+
+// Coupe à la fin d'un mot : une ligne par lettre doit rester lisible dans Slack.
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max * 0.6)).replace(/[\s,;.:]+$/, "")}…`;
+}
+
+export function formatDealScoreBlock(score: RecapDealScore, lang: "fr" | "en"): string[] {
+  const { bant } = score;
+  const t = lang === "fr"
+    ? {
+        title: "Score du deal",
+        unchanged: "inchangé depuis le dernier call",
+        pending: "Score proposé : appliqué après ta confirmation du deal.",
+        reach: "Pour passer en",
+        capped: "Plafonné à 79 : aucune lettre ne doit être sous 13/25 pour passer en Qualified.",
+      }
+    : {
+        title: "Deal score",
+        unchanged: "unchanged since the last call",
+        pending: "Proposed score: applied once you confirm the deal.",
+        reach: "To reach",
+        capped: "Capped at 79: no letter may be under 13/25 to reach Qualified.",
+      };
+  const delta = score.previousTotal === null
+    ? ""
+    : score.previousTotal === bant.total
+      ? ` _(${t.unchanged})_`
+      : ` (${score.previousTotal} → ${bant.total})`;
+  // Typographie : espace avant les deux-points en français seulement.
+  const colon = lang === "fr" ? " :" : ":";
+  const lines = [`:bar_chart: *${t.title}${colon} ${bant.total}/100 · ${SCORE_BAND_DISPLAY[bant.band]}*${delta}`];
+  if (score.pending) lines.push(`_${t.pending}_`);
+  for (const p of bant.pillars) {
+    // Repli sans note de l'IA : l'état de chaque critère, en clair.
+    const note = clip(score.notes[p.key]?.trim() ?? "", 120)
+      || p.criteria.map((c) => `${c.label} ${CRITERION_EVIDENCE_LABELS[c.evidence].toLowerCase()}`).join(", ");
+    lines.push(`${LEVEL_EMOJI[p.level]} *${p.label} ${p.earned}/${p.max}* · ${note}`);
+  }
+  const gap = nextBandGap(score.kuna);
+  if (gap.target && gap.threshold !== null && gap.steps.length > 0) {
+    const steps = gap.steps.map((st) => `${CRITERION_GOALS[lang][st.key] ?? st.label} (+${st.gain})`).join(", ");
+    lines.push(`:dart: *${t.reach} ${SCORE_BAND_LABELS[gap.target]} (${gap.threshold})${colon}* ${steps}`);
+  }
+  if (bant.capped) lines.push(`:lock: ${t.capped}`);
+  return lines;
 }
 
 function buildParticipantsLabel(snapshot: DealSnapshot | null, fallbackParticipants: string[] | null): string | null {
@@ -421,6 +502,7 @@ function formatList(items: string[]): string {
 export async function sendMeetingRecapSlack(
   db: SupabaseClient,
   analysisId: string,
+  opts: { dealScore?: RecapDealScore | null } = {},
 ): Promise<{ ok: boolean; error?: string; destination?: string }> {
   const { data: row } = await db
     .from("sales_coach_analyses")
@@ -488,6 +570,8 @@ export async function sendMeetingRecapSlack(
     recap,
     dealId: row.hubspot_deal_id,
     appUrl,
+    // Score de ce call en tête (prospects) ; pas de score calculé = pas de bloc.
+    dealScoreLines: audience === "prospect" && opts.dealScore ? formatDealScoreBlock(opts.dealScore, lang) : undefined,
   });
 
   // Header "modifie et envoie dans #X" — toujours présent dans le corps du

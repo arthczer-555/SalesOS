@@ -50,11 +50,13 @@ import {
   lookupSlackIdByEmail,
 } from "../slack/lookup";
 import { isNurtureLabel } from "./stages";
+import { SCORE_THRESHOLDS } from "./bant";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { noExtendedThinking, textOf } from "@/lib/models/compat";
 
 // ─── Seuils de tri (ajustables) ───────────────────────────────────────────────
-const HOT_SCORE = 70; // score ≥ => Hot
+// Hot = Opportunity high ou mieux (seuils du score BANT, lib/deals/bant.ts).
+export const HOT_SCORE = SCORE_THRESHOLDS.high; // score ≥ => Hot
 const STALE_DAYS = 45; // silence > => Going cold
 const CAP_HOT = 5;
 const CAP_AT_RISK = 6;
@@ -279,7 +281,7 @@ async function polishWithAi(
   model: string,
 ): Promise<{ intro: string; actions: string[] }> {
   const lines = deals.map((d, i) => {
-    const parts = [`${i + 1}. [${BUCKET_LABEL[d.bucket]}] ${d.name} (score ${d.score}/110`];
+    const parts = [`${i + 1}. [${BUCKET_LABEL[d.bucket]}] ${d.name} (score ${d.score}/100`];
     if (d.bucket === "cold" && d.daysSilent !== null) parts.push(`, ${d.daysSilent} days silent`);
     if (d.bucket === "at_risk" && d.stageLabel) parts.push(`, stage "${d.stageLabel}"`);
     parts.push(")");

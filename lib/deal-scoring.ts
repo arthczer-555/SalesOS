@@ -1,11 +1,17 @@
-// Deal scoring algorithm based on 3 Coachello models (Generic, Human Coaching, AI Coaching)
+// Score de qualification des deals : BANT calculé en code (décision du
+// 30/11/2026). L'IA relève la preuve de chaque critère KUNA (statut + base) et
+// lib/deals/bant.ts additionne : 4 lettres sur 25, total sur 100, seuils du
+// workflow HubSpot [PIPE] 01 (40 / 60 / 80). Remplace le score v1 où l'IA
+// notait elle-même 7 dimensions.
 
+import type Anthropic from "@anthropic-ai/sdk";
 import { db } from "./db";
 import { logUsage } from "./log-usage";
 import { NO_EM_DASH_RULE } from "@/lib/no-em-dash";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { noExtendedThinking, textOf } from "@/lib/models/compat";
 import {
+  countScoredKunaEntries,
   flattenNextMove,
   reconcileKunaWithCommittee,
   sanitizeCommittee,
@@ -18,6 +24,17 @@ import {
 } from "@/lib/deals/kuna";
 import { COMMITTEE_METHOD_PROMPT, KUNA_METHOD_PROMPT } from "@/lib/deals/kuna-method";
 import {
+  BANT_SCORED_KEYS,
+  bantComponents,
+  computeBantScore,
+  scoreBand,
+  SCORE_BAND_DISPLAY,
+  type BantKey,
+  type BantScore,
+  type ScoreBand,
+} from "@/lib/deals/bant";
+import { stageDef, type StageRole } from "@/lib/hubspot/pipeline-model";
+import {
   companyFromDealName,
   fetchDealCompany,
   fetchDealSlackMentions,
@@ -28,13 +45,18 @@ import {
 
 export const DEFAULT_SCORE_MODEL = "claude-haiku-4-5-20251001";
 
-export type DealModel = "generic" | "human_coaching" | "ai_coaching";
+/** Marqueur du modèle de score (deal_scores.score_model, deal_score_history.score_model). */
+export const SCORE_MODEL = "bant";
 
 export interface ScoreComponent {
+  /** Lettre BANT (budget | authority | need | timeline) ; absent sur un ancien score v1. */
+  key?: string;
   name: string;
   earned: number;
   max: number;
   filled: boolean;
+  /** Ce qu'on sait sur la lettre, une ligne écrite par l'IA (explication seulement). */
+  note?: string;
 }
 
 export interface DealScore {
@@ -61,227 +83,20 @@ export interface DealKeyEvent {
   description: string;
 }
 
-// ─── Authority scoring ────────────────────────────────────────────────────────
-const AUTHORITY_VALUES: Record<string, number> = {
-  "executive_sponsor": 20,
-  "senior_decision_maker": 14,
-  "middle_manager": 8,
-  "champion_no_authority": 4,
-  "unknown": 0,
-};
-
-// Max points per model
-const AUTHORITY_MAX: Record<DealModel, number> = {
-  generic: 20,
-  human_coaching: 20,
-  ai_coaching: 15,
-};
-
-function scoreAuthority(value: string | null | undefined, model: DealModel): number {
-  if (!value) return 0;
-  const base = AUTHORITY_VALUES[value] ?? 0;
-  const max = AUTHORITY_MAX[model];
-  return Math.round((base / 20) * max);
-}
-
-// ─── Budget scoring ───────────────────────────────────────────────────────────
-const BUDGET_VALUES: Record<string, number> = {
-  "confirmed_approved": 15,
-  "identified_not_approved": 10,
-  "budget_discussion": 6,
-  "no_budget": 0,
-};
-
-const BUDGET_MAX: Record<DealModel, number> = {
-  generic: 15,
-  human_coaching: 15,
-  ai_coaching: 15,
-};
-
-function scoreBudget(value: string | null | undefined, model: DealModel): number {
-  if (!value) return 0;
-  const base = BUDGET_VALUES[value] ?? 0;
-  const max = BUDGET_MAX[model];
-  return Math.round((base / 15) * max);
-}
-
-// ─── Timeline scoring ─────────────────────────────────────────────────────────
-const TIMELINE_VALUES: Record<string, number> = {
-  "within_30_days": 10,
-  "within_90_days": 7,
-  "within_6_months": 4,
-  "over_6_months": 1,
-  "unknown": 0,
-};
-
-const TIMELINE_MAX: Record<DealModel, number> = {
-  generic: 10,
-  human_coaching: 10,
-  ai_coaching: 10,
-};
-
-function scoreTimeline(value: string | null | undefined, model: DealModel): number {
-  if (!value) return 0;
-  const base = TIMELINE_VALUES[value] ?? 0;
-  const max = TIMELINE_MAX[model];
-  return Math.round((base / 10) * max);
-}
-
-// ─── Business Need scoring ────────────────────────────────────────────────────
-const NEED_VALUES: Record<string, number> = {
-  "critical_pain": 15,
-  "significant_need": 9,
-  "nice_to_have": 4,
-  "exploratory": 1,
-  "unknown": 0,
-};
-
-const NEED_MAX: Record<DealModel, number> = {
-  generic: 15,
-  human_coaching: 15,
-  ai_coaching: 15,
-};
-
-function scoreBusinessNeed(value: string | null | undefined, model: DealModel): number {
-  if (!value) return 0;
-  const base = NEED_VALUES[value] ?? 0;
-  const max = NEED_MAX[model];
-  return Math.round((base / 15) * max);
-}
-
-// ─── Strategic Fit scoring ────────────────────────────────────────────────────
-const STRATEGIC_VALUES: Record<string, number> = {
-  "perfect_fit": 5,
-  "good_fit": 4,
-  "partial_fit": 2,
-  "poor_fit": 1,
-  "unknown": 0,
-};
-
-function scoreStrategicFit(value: string | null | undefined): number {
-  if (!value) return 0;
-  return STRATEGIC_VALUES[value] ?? 0;
-}
-
-// ─── Competition scoring ─────────────────────────────────────────────────────
-const COMPETITION_VALUES: Record<string, number> = {
-  "sole_provider": 10,
-  "no_mention": 7,
-  "probable_competition": 3,
-  "confirmed_competition": 0,
-  "unknown": 7,
-};
-
-const COMPETITION_MAX: Record<DealModel, number> = {
-  generic: 10,
-  human_coaching: 10,
-  ai_coaching: 10,
-};
-
-function scoreCompetition(value: string | null | undefined): number {
-  if (!value) return 7; // default: no mention
-  return COMPETITION_VALUES[value] ?? 7;
-}
-
-// ─── Engagement (auto-calculated — basic fallback, real scoring done by Claude) ─
-const ENGAGEMENT_MAX: Record<DealModel, number> = {
-  generic: 25,
-  human_coaching: 25,
-  ai_coaching: 25,
-};
-
-export function calcEngagement(
-  lastContactedMs: number | null,
-  lastModifiedMs: number | null,
-  model: DealModel
-): number {
-  const max = ENGAGEMENT_MAX[model];
-  const ref = lastContactedMs ?? lastModifiedMs;
-  const daysSince = ref ? (Date.now() - ref) / 864e5 : 999;
-
-  // Basic recency-only fallback — the real engagement scoring is done by Claude
-  // with volume, variety, bilateral signals, multi-threading, and stagnation
-  let ratio: number;
-  if (daysSince > 30) ratio = 0;
-  else if (daysSince > 15) ratio = 0.15;
-  else if (daysSince > 7) ratio = 0.3;
-  else ratio = 0.4; // Max 40% from recency alone — need volume+variety for more
-
-  return Math.round(ratio * max);
-}
-
-// ─── Model detection ──────────────────────────────────────────────────────────
-export function detectModel(dealType: string | null | undefined): DealModel {
-  if (dealType === "human_coaching") return "human_coaching";
-  if (dealType === "ai_coaching") return "ai_coaching";
-  return "generic";
-}
-
-// ─── Dimension labels per model ───────────────────────────────────────────────
-const DIMENSION_NAMES: Record<DealModel, string[]> = {
-  generic: ["Authority & Buying Group", "Budget Clarity", "Timeline", "Business Need", "Engagement & Momentum", "Strategic Fit", "Competition"],
-  human_coaching: ["Authority & Governance", "Budget", "Timeline", "Business Need", "Engagement & Momentum", "Strategic Fit", "Competition"],
-  ai_coaching: ["Authority", "Budget", "Timeline", "Business Urgency", "Engagement & Momentum", "Strategic AI Fit", "Competition"],
-};
-
-// ─── Main scoring function ────────────────────────────────────────────────────
-export interface DealForScoring {
-  authority_status?: string | null;
-  budget_status?: string | null;
-  decision_timeline?: string | null;
-  business_need_level?: string | null;
-  strategic_fit?: string | null;
-  competition_status?: string | null;
-  deal_type?: string | null;
-  notes_last_contacted?: string | null;
-  hs_lastmodifieddate?: string | null;
-}
-
-export function calcScore(deal: DealForScoring): DealScore {
-  const model = detectModel(deal.deal_type);
-  const names = DIMENSION_NAMES[model];
-
-  const lastContactedMs = deal.notes_last_contacted ? new Date(deal.notes_last_contacted).getTime() : null;
-  const lastModifiedMs = deal.hs_lastmodifieddate ? new Date(deal.hs_lastmodifieddate).getTime() : null;
-
-  const authorityEarned = scoreAuthority(deal.authority_status, model);
-  const budgetEarned = scoreBudget(deal.budget_status, model);
-  const timelineEarned = scoreTimeline(deal.decision_timeline, model);
-  const needEarned = scoreBusinessNeed(deal.business_need_level, model);
-  const engagementEarned = calcEngagement(lastContactedMs, lastModifiedMs, model);
-  const strategicEarned = scoreStrategicFit(deal.strategic_fit);
-  const competitionEarned = scoreCompetition(deal.competition_status);
-
-  const components: ScoreComponent[] = [
-    { name: names[4], earned: engagementEarned, max: ENGAGEMENT_MAX[model], filled: true }, // auto
-    { name: names[0], earned: authorityEarned, max: AUTHORITY_MAX[model], filled: !!deal.authority_status },
-    { name: names[3], earned: needEarned, max: NEED_MAX[model], filled: !!deal.business_need_level },
-    { name: names[1], earned: budgetEarned, max: BUDGET_MAX[model], filled: !!deal.budget_status },
-    { name: names[6], earned: competitionEarned, max: COMPETITION_MAX[model], filled: !!deal.competition_status },
-    { name: names[2], earned: timelineEarned, max: TIMELINE_MAX[model], filled: !!deal.decision_timeline },
-    { name: names[5], earned: strategicEarned, max: 5, filled: !!deal.strategic_fit },
-  ];
-
-  const total = components.reduce((sum, c) => sum + c.earned, 0);
-
-  // Reliability = count of non-null custom properties (exclude auto Engagement)
-  const filledCount = [
-    deal.authority_status,
-    deal.budget_status,
-    deal.decision_timeline,
-    deal.business_need_level,
-    deal.strategic_fit,
-  ].filter(Boolean).length as 0 | 1 | 2 | 3 | 4 | 5;
-
-  return { total, components, reliability: filledCount };
-}
-
 // ─── UI helpers ───────────────────────────────────────────────────────────────
-export function scoreBadge(total: number): { label: string; color: string; bg: string } {
-  if (total >= 75) return { label: "High Priority", color: "#16a34a", bg: "#dcfce7" };
-  if (total >= 55) return { label: "On Track", color: "#ca8a04", bg: "#fef9c3" };
-  if (total >= 35) return { label: "Fragile", color: "#ea580c", bg: "#ffedd5" };
-  return { label: "At Risk", color: "#dc2626", bg: "#fee2e2" };
+
+// Couleurs par bande (fond clair + texte foncé pour le contraste).
+const BAND_TONE: Record<ScoreBand, { color: string; bg: string; text: string }> = {
+  qualified: { color: "#16a34a", bg: "#dcfce7", text: "#166534" },
+  high: { color: "#65a30d", bg: "#ecfccb", text: "#3f6212" },
+  medium: { color: "#ea580c", bg: "#ffedd5", text: "#9a3412" },
+  low: { color: "#dc2626", bg: "#fee2e2", text: "#b91c1c" },
+};
+
+/** Libellé et couleurs d'un score : la bande HubSpot (Opportunity low / medium / high, Qualified opportunity). */
+export function scoreBadge(total: number): { band: ScoreBand; label: string; color: string; bg: string; text: string } {
+  const band = scoreBand(total);
+  return { band, label: SCORE_BAND_DISPLAY[band], ...BAND_TONE[band] };
 }
 
 export function reliabilityLabel(n: number): string {
@@ -330,41 +145,75 @@ async function hubspot(path: string, method = "GET", body?: unknown) {
   return res.json();
 }
 
-// Max points per dimension per model
-const MODEL_MAXES = {
-  generic:        { authority: 20, budget: 15, timeline: 10, business_need: 15, engagement: 25, strategic_fit: 5, competition: 10 },
-  human_coaching: { authority: 20, budget: 15, timeline: 10, business_need: 15, engagement: 25, strategic_fit: 5, competition: 10 },
-  ai_coaching:    { authority: 15, budget: 15, timeline: 10, business_need: 15, engagement: 25, strategic_fit: 5, competition: 15 },
+// Étape du deal décrite par son rôle (identifiant HubSpot, pas le libellé que
+// Gaëlle renomme) : le KUNA en a besoin pour distinguer N (bloquant à ce stade)
+// de U. Ni libellé ni probabilité : le score ne doit pas se nourrir de la
+// colonne où il range lui-même la carte.
+const STAGE_ROLE_PROMPT: Record<StageRole, string> = {
+  r1_scheduled: "R1 planifié (premier meeting pas encore tenu)",
+  scoping: "Scoping (R1 tenu, qualification en cours)",
+  opportunity: "Opportunité en qualification (pipeline Prospection)",
+  qualified: "Opportunité qualifiée (pipeline Sales)",
+  business_case: "Business case et parties prenantes en validation (pipeline Sales)",
+  proposal: "Proposition envoyée, négociation (pipeline Sales)",
+  negotiation: "Négociation avec le décideur (pipeline Sales)",
+  contracting: "Contractualisation (pipeline Sales)",
+  nurture: "En nurturing",
+  customer_success: "Client (Customer Success)",
+  won: "Gagné",
+  lost: "Perdu",
 };
 
 export type ScoreOneDealResult = DealScore & {
+  /** Détail du score BANT (lettres, critères, verrou), recalculable depuis kuna. */
+  bant: BantScore;
   reasoning: string;
   next_action: string;
   next_move: NextMove | null;
   qualification: Record<string, string | null>;
   key_events: DealKeyEvent[];
-  kuna: KunaEntry[] | null;
+  kuna: KunaEntry[];
   committee: DealCommittee | null;
   go_live_date: string | null;
 };
 
+/**
+ * Requête de scoring prête à envoyer, en appel direct (scoreOneDeal) ou dans un
+ * lot de la Batch API (lib/deals/score-batch.ts), et ce qu'il faut garder pour
+ * lire la réponse.
+ */
+export interface DealScoringRequest {
+  params: Anthropic.MessageCreateParamsNonStreaming;
+  /** Contexte disponible (0 à 5), recopié dans le score. */
+  reliability: 0 | 1 | 2 | 3 | 4 | 5;
+  /** Recherche Slack en échec (ex. ratelimited) : le contexte le dit au modèle. */
+  slackError: string | null;
+}
+
 export async function scoreOneDeal(dealId: string, userId: string | null, claudeModel = DEFAULT_SCORE_MODEL, enableCache = false): Promise<ScoreOneDealResult> {
+  const req = await buildDealScoringRequest(dealId, claudeModel, enableCache);
+  const message = await anthropicClient().messages.create(req.params);
+  logUsage(userId, claudeModel, message.usage.input_tokens, message.usage.output_tokens, "deals_score");
+  return parseDealScoringMessage(message, req.reliability);
+}
+
+/** Rassemble le contexte du deal (HubSpot, Claap, Slack, KUNA précédent) et construit la requête de scoring. */
+export async function buildDealScoringRequest(dealId: string, claudeModel = DEFAULT_SCORE_MODEL, enableCache = false): Promise<DealScoringRequest> {
   const DEAL_PROPS = [
     "dealname", "dealstage", "amount", "closedate", "description",
-    "hs_deal_stage_probability", "deal_type", "notes_last_contacted", "hs_lastmodifieddate",
-    "createdate",
+    "notes_last_contacted", "hs_lastmodifieddate", "createdate",
     // Custom qualification fields (may or may not be filled)
     "authority_status", "budget_status", "decision_timeline", "business_need_level", "strategic_fit",
   ];
 
-  const [dealData, contactAssoc, engagementAssoc, companyRes, pipelinesRes] = await Promise.allSettled([
+  const [dealData, contactAssoc, engagementAssoc, companyRes, previousRes] = await Promise.allSettled([
     hubspot(`/crm/v3/objects/deals/${dealId}?properties=${DEAL_PROPS.join(",")}`),
     hubspot(`/crm/v3/objects/deals/${dealId}/associations/contacts`),
     hubspot(`/crm/v3/objects/deals/${dealId}/associations/engagements`),
     fetchDealCompany(dealId, null),
-    // Libellés des stages : sans eux l'IA ne voit qu'un id ("174474870") et ne
-    // peut appliquer ni les règles de stage avancé ni le statut N du KUNA.
-    hubspot("/crm/v3/pipelines/deals"),
+    // KUNA précédent : le modèle revérifie chaque K au lieu de repartir de zéro
+    // (un critère qui oscille ferait bouger la carte sans fait nouveau).
+    db.from("deal_scores").select("kuna").eq("deal_id", dealId).maybeSingle(),
   ]);
 
   const p = dealData.status === "fulfilled" ? (dealData.value?.properties ?? {}) : {};
@@ -378,19 +227,11 @@ export async function scoreOneDeal(dealId: string, userId: string | null, claude
     fetchSalesCoachRecaps(dealId, { companyId: company.id, limit: 5 }),
     fetchDealSlackMentions(companyName, { days: 90, count: 15, textChars: 400 }),
   ]);
-  const stageLabels: Record<string, string> = {};
-  if (pipelinesRes.status === "fulfilled") {
-    for (const pl of (pipelinesRes.value?.results ?? []) as { stages?: { id: string; label: string }[] }[]) {
-      for (const st of pl.stages ?? []) stageLabels[st.id] = st.label.trim();
-    }
-  }
-  const stageLabel = p.dealstage ? (stageLabels[p.dealstage] ?? p.dealstage) : "?";
-  // hs_deal_stage_probability est une fraction (0.3 = 30 %).
-  const probNum = parseFloat(p.hs_deal_stage_probability ?? "");
-  const probability = Number.isNaN(probNum) ? "?" : String(Math.round(probNum <= 1 ? probNum * 100 : probNum));
-  const model = detectModel(p.deal_type);
-  const maxes = MODEL_MAXES[model];
-  const names = DIMENSION_NAMES[model];
+  const role = stageDef(p.dealstage)?.role ?? null;
+  const stagePrompt = role ? STAGE_ROLE_PROMPT[role] : "inconnue";
+  const previousKuna = previousRes.status === "fulfilled" && !previousRes.value.error
+    ? sanitizeKuna((previousRes.value.data as { kuna?: unknown } | null)?.kuna)
+    : null;
 
   // Contacts
   let contactLines = "";
@@ -519,7 +360,7 @@ export async function scoreOneDeal(dealId: string, userId: string | null, claude
 
   const context = [
     `Date du jour : ${new Date().toLocaleDateString("fr-FR")}`,
-    `Deal : ${p.dealname ?? "?"} | Stage : ${stageLabel} | Probabilité : ${probability}%`,
+    `Deal : ${p.dealname ?? "?"} | Étape : ${stagePrompt}`,
     `Montant : ${p.amount ? `${parseFloat(p.amount).toLocaleString("fr-FR")}€` : "non renseigné"}`,
     `Clôture : ${p.closedate ? new Date(p.closedate).toLocaleDateString("fr-FR") : "non renseignée"}`,
     dealAge !== null ? `Âge du deal : ${dealAge} jours` : null,
@@ -529,171 +370,40 @@ export async function scoreOneDeal(dealId: string, userId: string | null, claude
     engagementLines ? `\nÉchanges récents :\n${engagementLines}` : "Échanges : aucun enregistré",
     claapLines ? `\nMeetings Claap analysés :\n${claapLines}` : null,
     slackBlock,
+    previousKuna
+      ? `\nKUNA précédent (à revérifier, pas à recopier) :\n${previousKuna
+          .map((e) => `- ${e.key} = ${e.status}${e.basis ? ` (${e.basis})` : ""}${e.source ? ` [${e.source}]` : ""}${e.evidence ? ` : ${e.evidence.slice(0, 200)}` : ""}`)
+          .join("\n")}`
+      : null,
   ].filter(Boolean).join("\n");
 
   const systemPrompt = `Tu es un expert en vente B2B pour Coachello (coaching professionnel).
-Analyse le deal ci-dessous et attribue un score entier entre 0 et le maximum pour chaque dimension.
-Tu peux utiliser n'importe quelle valeur entière dans cet intervalle - sois précis et EXIGEANT.
-Modèle détecté : ${model}.
+Tu qualifies le deal ci-dessous : tu relèves CE QUE L'ON SAIT, critère par critère, avec la preuve. Tu ne donnes AUCUNE note : le score (BANT, sur 100) est calculé par le code à partir de tes statuts KUNA, et il range la carte dans une colonne HubSpot. Un "K" sans preuve fausse donc la colonne de la carte : sois factuel, en cas de doute choisis "A".
 
-=== MÉTHODE DE SCORING ===
-
-Tu reçois plusieurs sources d'information :
-1. **Champs CRM** : valeurs renseignées manuellement dans HubSpot (peuvent être présentes ou absentes)
-2. **Conversations** : emails, meetings, calls, notes associés au deal, et récaps des meetings Claap
-3. **Slack interne** (si présent) : conversations de l'équipe Coachello qui citent l'entreprise. Contexte précieux (blocages, avancement, ressenti de l'AE), mais ce ne sont PAS des échanges avec le prospect : ils ne comptent ni dans le volume, ni dans le bilatéral, ni comme source "K" du KUNA.
-
-RÈGLE FONDAMENTALE : croise TOUJOURS les champs CRM et les conversations.
-- Champ CRM rempli → utilise-le comme base, mais VÉRIFIE dans les conversations. Si les conversations contredisent le champ, c'est la réalité des conversations qui prime. Signale l'incohérence dans le reasoning.
-- Champ CRM vide → déduis depuis les conversations ET tous les autres champs disponibles (voir EXPLORATION EXHAUSTIVE).
-- Si AUCUNE information (aucun signal direct ni indirect après exploration exhaustive) → score 0. Ne donne JAMAIS un score par défaut ou "au milieu" par manque d'info.
-
-=== EXPLORATION EXHAUSTIVE DES CHAMPS ===
-
-Avant de donner 0 sur une dimension, tu DOIS avoir cherché dans TOUS les champs fournis :
-- Champs CRM dédiés (authority_status, budget_status, decision_timeline, business_need_level, strategic_fit)
-- dealname (peut contenir des indices : "RFP X", "Renouvellement Y", "POC Z")
-- dealstage (agreement/contract/closedwon = preuve de progression avancée)
-- description du deal
-- montant (amount), date de clôture (closedate), âge du deal
-- Titres de meetings (hs_meeting_title), bodies des meetings et des calls
-- Titres de calls (hs_call_title), dispositions, outcomes
-- hs_body_preview des engagements
-- Contacts associés : noms, jobtitles (indice direct d'authority : DRH, C-level, Manager, …)
-- notes_last_contacted
-
-Exemples de déductions indirectes obligatoires :
-- Jobtitle "Chief People Officer" parmi les contacts → authority ≥ 14 même sans champ CRM
-- Montant renseigné à 50 000€ + closedate dans 45 jours → budget ≥ 6 et timeline ≥ 7
-- Dealstage "agreement" ou "contract sent" → tout le monde a validé en amont (voir STAGES AVANCÉS)
-- Meeting intitulé "Présentation offre commerciale" → engagement activité confirmée
-- Description mentionne "transformation managériale" → strategic_fit ≥ 4
-
-Tu ne peux donner 0 sur une dimension QUE si, après avoir balayé tous ces champs, aucun signal direct ou indirect n'existe. Mentionne alors dans reasoning.weaknesses : "Aucun signal X (tous champs explorés)."
-
-=== STAGES AVANCÉS (agreement / contract / negotiation / closedwon) ===
-
-Quand le dealstage indique un stage très avancé (contient "agreement", "contract", "negotiation", "decision maker", "closedwon", ou équivalent), la progression elle-même est la preuve rétrospective que les étapes amont ont été validées. Applique ces planchers :
-
-- authority ≥ 15 : un contrat/agreement avance = un décisionnaire est identifié et engagé
-- budget ≥ 12 : un contrat avance = un budget a été dégagé ou est en cours de validation finale
-- timeline ≥ 8 : contrat en cours = calendrier aligné
-- business_need ≥ 13 : on ne lance pas un contrat sans besoin validé
-- strategic_fit ≥ 3 sauf mismatch évident avec l'offre Coachello
-- competition ≥ 6 : si on en est à l'agreement, on est en position forte
-- engagement reste fonction de l'activité récente (pas de plancher)
-
-Signale dans reasoning.strengths : "Stage avancé (<nom stage>) - qualification rétrospective."
-
-Cas closedlost : score normalement mais ajoute la raison probable de la perte dans reasoning.weaknesses si identifiable.
-
-=== CRITÈRES DE SCORING ===
-
-1. ${names[0]} (0 à ${maxes.authority} pts)
-Évalue qui est dans la boucle et si le décisionnaire final est identifié et engagé.
-- ${maxes.authority} pts : sponsor exécutif (C-level, DG, DRH, VP) identifié ET directement engagé dans les échanges
-- 14 pts : senior decision maker contacté, décisionnaire identifié mais pas encore engagé directement
-- 8 pts : middle manager impliqué, remonte au décisionnaire mais pas de contact direct
-- 4 pts : champion enthousiaste sans aucune autorité budgétaire
-- 0 pts : aucun contact identifié ou interlocuteur inconnu
-
-2. ${names[1]} (0 à ${maxes.budget} pts)
-Évalue la clarté et la disponibilité du budget.
-- ${maxes.budget} pts : budget confirmé, approuvé, montant connu
-- 10 pts : budget identifié, en cours d'approbation, signaux positifs
-- 6 pts : discussion budget amorcée, pas de confirmation
-- 3 pts : budget évoqué vaguement, aucun chiffre
-- 0 pts : budget jamais mentionné ou explicitement refusé
-
-3. ${names[2]} (0 à ${maxes.timeline} pts)
-Évalue la précision du calendrier de décision.
-- ${maxes.timeline} pts : décision dans les 30 jours, deadline ferme confirmée par le prospect
-- 7 pts : décision dans les 90 jours, calendrier discuté concrètement
-- 4 pts : horizon 3-6 mois, mentionné mais flou
-- 1 pt : au-delà de 6 mois
-- 0 pts : aucune information sur le calendrier
-
-4. ${names[3]} (0 à ${maxes.business_need} pts) - SCORING DUR
-Évalue l'intensité RÉELLE du besoin, pas ce qu'on voudrait croire.
-- ${maxes.business_need} pts : douleur critique DOCUMENTÉE - le prospect a verbalisé le problème ET son impact chiffré/concret (turnover, perte de productivité, échec de transformation, etc.)
-- 9 pts : besoin significatif et clair, objectifs concrets identifiés, mais pas encore chiffré en impact
-- 4 pts : "nice to have" - intéressé par le coaching mais pas urgent, pas de douleur identifiée
-- 1 pt : exploration pure - le prospect est curieux, aucun problème concret identifié
-- 0 pts : aucun besoin identifié ou pas assez d'info pour juger
-IMPORTANT : Un prospect qui dit "on veut du coaching" sans expliquer POURQUOI = 4 max. Pour aller au-dessus de 9, il faut un impact business articulé.
-
-=== SIGNAUX RFP / APPEL D'OFFRES ===
-
-Un RFP officiel (cahier des charges formel, grille d'évaluation, deadline fournisseur) est un ACCÉLÉRATEUR, pas seulement un signal de concurrence.
-
-Détecte ces étapes dans les échanges (emails, meetings, notes) et additionne dans engagement :
-- Dossier RFP reçu / cahier des charges en main           → +3 engagement
-- Réponse RFP soumise / proposition envoyée               → +5 engagement
-- Shortlist / finaliste / retenu pour oral                → +7 engagement
-- Oral / soutenance / présentation finale planifiée       → +8 engagement
-Ces bonus restent plafonnés à ${maxes.engagement} (ne double pas avec les meetings déjà comptés dans les signaux classiques).
-
-RÈGLE RFP → BUSINESS_NEED (OBLIGATOIRE) :
-Si un RFP officiel est détecté, business_need ≥ 12/${maxes.business_need}. Un RFP prouve qu'il existe un besoin validé, budgété et porté en interne. Ne descends sous 12 que si le RFP est explicitement qualifié d'"exploratoire" ou de "benchmark".
-
-RÈGLE RFP → COMPETITION (nuance) :
-RFP multi-fournisseurs = competition basse (3 par défaut). MAIS si shortlist/finaliste atteint, remonte competition à 6/${maxes.competition} minimum - on est en position forte.
-
-Pour chaque étape RFP bonifiée, cite une phrase courte (≤ 15 mots) de l'échange concerné dans reasoning.strengths. Sans citation concrète, pas de bonus.
-
-5. ${names[4]} (0 à ${maxes.engagement} pts) - SCORING TRÈS DUR
-Évalue la dynamique RÉELLE du deal à partir de signaux cumulés. Un seul email récent ne vaut PAS 25.
-Additionne les signaux suivants :
-- Recency (dernier échange < 7j = +4, 7-14j = +2, > 14j = 0)
-- Volume (5+ engagements sur 30j = +5, 3-4 = +3, 1-2 = +1, 0 = 0)
-- Variété (au moins 2 types d'échange - ex: email + call, call + meeting = +3)
-- Bilatéral (au moins 1 réponse/email entrant ou meeting initié par le prospect dans les 30j = +4, sinon 0)
-- Multi-threading (3+ contacts/interlocuteurs impliqués = +4, 2 = +2, 1 seul = 0)
-- Stagnation (deal créé depuis > 60 jours ET aucun changement de stage récent = −5)
-- Réceptivité du prospect (analyse du ton dans les emails/meetings entrants) :
-  - Ton enthousiaste ("super", "hâte de", "parfait", "exactement ce qu'il nous faut") = +2
-  - Prospect répond en < 24h sur 2+ échanges récents = +2
-  - Prospect propose lui-même la prochaine étape / relance sans sollicitation = +3
-  - Prospect mentionne impliquer des parties prenantes internes ("j'en parle à mon boss") = +2
-  - Ton froid / monosyllabique / silence > 7j répété malgré relances = −3
-Le max théorique est 20-22 sur ${maxes.engagement}. Avoir ${maxes.engagement} = deal exceptionnellement actif et engagé bilatéralement (signaux classiques + RFP + réceptivité cumulés mais plafonnés).
-IMPORTANT : un seul email envoyé sans réponse la semaine dernière = ~5 pts max. Sois TRÈS strict sur les deals early-stage. Pour les deals avancés (RFP, agreement), les bonus momentum et réceptivité peuvent monter l'engagement vers le plafond.
-
-6. ${names[5]} (0 à ${maxes.strategic_fit} pts)
-Évalue l'adéquation avec l'offre Coachello (coaching professionnel/managérial).
-- ${maxes.strategic_fit} pts : transformation RH, développement du leadership, coaching d'équipes - fit parfait
-- 4 pts : entreprise en croissance, montée en compétences managériales
-- 2 pts : besoin de formation mais pas spécifiquement coaching
-- 0 pts : besoin sans rapport avec Coachello
-
-7. ${names[6]} (0 à ${maxes.competition} pts)
-Évalue la position compétitive de Coachello sur ce deal.
-- ${maxes.competition} pts : Coachello seul en lice, confirmé par le prospect (pas de benchmark, pas de RFP multi-fournisseurs)
-- 7 pts : aucune mention de concurrent dans les échanges
-- 3 pts : concurrent probable (RFP multi-fournisseurs, benchmark mentionné, comparaison évoquée) mais pas confirmé
-- 0 pts : concurrent(s) identifié(s) et en compétition directe (nommé dans les échanges ou shortlist)
-Indices de compétition : mentions de "benchmark", "autres prestataires", "comparaison", noms de concurrents (BetterUp, CoachHub, Ezra, MentorCity, etc.), RFP envoyé à plusieurs, demande de "références" comparatives.
-
-=== DICTIONNAIRE FR - MOTS-CLÉS À DÉTECTER PAR DIMENSION ===
-
-AUTHORITY : COMEX, CODIR, C-level, CEO, CHRO, CPO, DG, DRH, VP People, Head of People/L&D/Talent, Directeur Learning/Formation, HRBP, Chief People Officer. Un de ces titres parmi les contacts → authority ≥ 14 même sans autre signal.
-
-BUDGET : "enveloppe", "pré-budgété", "arbitrage DAF", "PO émis", "bon de commande", "ligne budgétaire L&D", "forfait N coachings", "tarif par session". Montant ≥ 20k€ explicite = budget ≥ 10.
-
-TIMELINE : "Q1-Q4 2026", "T1/T2", "rentrée", "budget 2026", "clôture d'exercice", "deadline", "kick-off", "go-live". Date précise + proche (< 90j) = timeline ≥ 7.
-
-BUSINESS NEED - pain points coaching : turnover cadres, désengagement, managers promus sans formation, transformation culturelle, post-M&A, nouveau DG/DRH, restructuration, ENPS en baisse, succession planning, pivot stratégique. ≥ 1 pain point articulé → business_need ≥ 9.
-
-STRATEGIC FIT : "développement du leadership", "coaching dirigeants/managers", "parcours managérial", "onboarding dirigeants", "executive coaching", "coaching d'équipe", "codev", "feedback 360". Un de ces termes → strategic_fit ≥ 4.
-
-COMPETITION : BetterUp, CoachHub, Ezra, MentorCity, MoovOne, Simundia, Bloom at Work, Nayan, Wemanity, 15Five, Lattice, Leapsome. Mention explicite = competition 0-3.
+=== SOURCES ===
+1. **Champs CRM** : valeurs saisies dans HubSpot (peuvent être absentes). Un champ CRM non corroboré par un échange = "A" basis "internal".
+2. **Conversations** : emails, meetings, calls, notes associés au deal, et récaps des meetings Claap. Ce sont les seules sources possibles d'un "K" ou d'un "A" basis "prospect".
+3. **Slack interne** (si présent) : conversations de l'équipe Coachello qui citent l'entreprise. Contexte précieux (blocages, avancement, ressenti de l'AE), mais ce ne sont PAS des échanges avec le prospect : jamais source d'un "K" ni d'un "A" basis "prospect".
+Croise TOUJOURS les champs CRM et les conversations. Si les conversations contredisent un champ CRM ou l'étape du deal, signale-le dans reasoning.crm_alert.
 
 ${KUNA_METHOD_PROMPT}
 
 Pour chaque dimension :
 - evidence : ce qu'on sait réellement, 1-2 phrases factuelles (ou "Aucun signal." si rien)
 - source : type + date de l'échange qui le prouve, ex. "Call 02/10/2026", "Email 18/09/2026", "Claap 05/10/2026", "CRM" pour une hypothèse issue du CRM, null si aucune
+- basis : "prospect" ou "internal" pour un statut "A" (voir ci-dessus), null sinon
 - action : UNE action concrète pour passer en "K" (20 mots max)
+
+=== STABILITÉ ===
+Si un "KUNA précédent" est fourni : repars de lui, mais revérifie chaque critère contre les échanges. Garde un "K" seulement si l'échange cité le confirme toujours ; rétrograde-le si un échange plus récent le contredit ou si sa date de décision est passée sans nouvelle confirmation. Ne change pas un statut sans fait nouveau : la colonne de la carte ne doit bouger que sur un fait.
+
+=== RÉSUMÉ PAR LETTRE (bant_notes) ===
+Une ligne par lettre BANT, 12 mots MAXIMUM (compte-les), style télégraphique, factuelle, sans note ni jugement de score, sans date ni source (elles sont dans le KUNA), dans la langue des échanges :
+- budget : ce qu'on sait du budget (montant, ligne, qui l'a dit)
+- authority : Economic Buyer, champion, processus de validation
+- need : urgence (pourquoi maintenant), population cible, contexte
+- timeline : date de décision ou de déploiement
+Exemple : "20k€ POC proposé par Coachello, pas encore validé par le prospect".
 
 ${COMMITTEE_METHOD_PROMPT}
 champion_is_gatekeeper : true si le champion filtre lui-même l'accès à l'EB (signal de danger).
@@ -701,28 +411,21 @@ champion_is_gatekeeper : true si le champion filtre lui-même l'accès à l'EB (
 === GO-LIVE ===
 go_live_date : date à laquelle le prospect veut que ses premiers collaborateurs aient accès à Coachello, UNIQUEMENT si le prospect l'a donnée (YYYY-MM-DD, 1er du mois si seul le mois est connu). Sinon null. N'invente jamais.
 
-Rédige evidence, action et les noms dans la langue des échanges du deal (ne traduis pas).
+Rédige evidence, action, bant_notes et les noms dans la langue des échanges du deal (ne traduis pas).
 
 === INSTRUCTIONS ===
-- Sois exigeant sur les deals early-stage (discovery, qualification) : une dimension sans aucun signal même indirect = 0.
-- Pour les deals avancés (stage agreement/contract/negotiation/closedwon, RFP soumis, shortlist, closing), les signaux de momentum et d'aboutissement COMPENSENT l'absence de data dure. Un deal qui progresse concrètement mérite son score même si les champs CRM dédiés ne sont pas remplis.
-- AVANT de donner 0 sur une dimension, tu DOIS avoir balayé tous les champs (voir EXPLORATION EXHAUSTIVE). 0 = absence totale de signal direct ET indirect, pas "champ CRM vide".
-- Si un champ CRM contredit les conversations, mentionne-le dans crm_alert.
-- REASONING : chaque point doit faire 5-8 mots MAX. Pas d'explication, pas de détail. Concentre-toi sur la DYNAMIQUE du deal (momentum, engagement, progression), PAS sur la qualification (budget, authority, etc. sont déjà dans les scores et la qualification). Max 3 strengths, 3 weaknesses.
+- REASONING : chaque point fait 5-8 mots MAX. Concentre-toi sur la DYNAMIQUE du deal (momentum, réactivité du prospect, progression), PAS sur la qualification (déjà dans le KUNA). Max 3 strengths, 3 weaknesses.
 - Réponds UNIQUEMENT en JSON valide :
 {
-  "authority": X,
-  "budget": X,
-  "timeline": X,
-  "business_need": X,
-  "engagement": X,
-  "strategic_fit": X,
+  "kuna": [
+    { "key": "budget", "status": "K|U|N|A", "basis": "prospect|internal|null", "evidence": "...", "source": "Call 02/10/2026 ou null", "action": "..." }
+  ],
+  "bant_notes": { "budget": "...", "authority": "...", "need": "...", "timeline": "..." },
   "reasoning": {
     "strengths": ["signal positif court (5-8 mots max)", "autre signal"],
     "weaknesses": ["signal négatif court (5-8 mots max)", "autre signal"],
-    "crm_alert": "incohérence CRM en une phrase courte, ou null"
+    "crm_alert": "incohérence CRM ou d'étape en une phrase courte, ou null"
   },
-  "competition": X,
   "next_move": {
     "action": "LA prochaine action pour faire avancer ce deal, 14 mots max, commence par un verbe",
     "by": "YYYY-MM-DD ou null",
@@ -741,9 +444,6 @@ Rédige evidence, action et les noms dans la langue des échanges du deal (ne tr
   },
   "key_events": [
     { "date": "YYYY-MM-DD", "label": "Titre court (ex: Devis envoyé)", "type": "devis|contrat|echange_important|objection|relance|decision|reunion|autre", "description": "1 phrase de contexte" }
-  ],
-  "kuna": [
-    { "key": "budget", "status": "K|U|N|A", "evidence": "...", "source": "Call 02/10/2026 ou null", "action": "..." }
   ],
   "committee": {
     "members": [
@@ -768,51 +468,61 @@ key_events : extrais les moments DATÉS qui retracent le parcours du deal (devis
 
 ${NO_EM_DASH_RULE}`;
 
-  const client = anthropicClient();
-  const message = await client.messages.create({
-    model: claudeModel,
-    // KUNA (10 entrées) + committee : la sortie fait ~2,5x l'ancienne.
-    max_tokens: 4000,
-    system: enableCache
-      ? [{ type: "text", text: systemPrompt, cache_control: { type: "ephemeral" } }]
-      : systemPrompt,
-    messages: [{ role: "user", content: context }],
-    ...noExtendedThinking(claudeModel),
-  });
+  // Reliability = how much context was available (proxied by non-empty fields)
+  const contextFields = [p.amount, p.closedate, contactLines, engagementLines, p.description].filter(Boolean).length;
+  const reliability = Math.min(contextFields, 5) as DealScoringRequest["reliability"];
 
-  logUsage(userId, claudeModel, message.usage.input_tokens, message.usage.output_tokens, "deals_score");
+  return {
+    params: {
+      model: claudeModel,
+      // KUNA (10 entrées, base comprise) + bant_notes + committee + key events +
+      // next move : 3 à 5k tokens de sortie sur un deal riche ; une sortie
+      // tronquée n'est jamais un score (le précédent est gardé).
+      max_tokens: 8000,
+      system: enableCache
+        ? [{ type: "text", text: systemPrompt, cache_control: { type: "ephemeral" } }]
+        : systemPrompt,
+      messages: [{ role: "user", content: context }],
+      ...noExtendedThinking(claudeModel),
+    },
+    reliability,
+    slackError: slack.messages.length === 0 && slack.error && slack.error !== "no company name" ? slack.error : null,
+  };
+}
 
+/**
+ * Lit la réponse du modèle (appel direct ou résultat de la Batch API) et calcule
+ * le score BANT. Lève si la sortie est tronquée, illisible ou si le KUNA est
+ * incomplet : l'appelant n'écrit rien et le score précédent est gardé.
+ */
+export function parseDealScoringMessage(
+  message: Pick<Anthropic.Message, "content" | "stop_reason">,
+  reliability: DealScoringRequest["reliability"],
+): ScoreOneDealResult {
+  if (message.stop_reason === "max_tokens") throw new Error("Score not computed: AI output truncated (previous score kept)");
   const raw = textOf(message.content);
   const jsonMatch = raw.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) throw new Error("Réponse IA invalide");
+  if (!jsonMatch) throw new Error("Score not computed: invalid AI output (previous score kept)");
 
   const ai = JSON.parse(jsonMatch[0]);
 
-  // Clamp values to their max
-  const authority = Math.min(Math.max(Math.round(ai.authority ?? 0), 0), maxes.authority);
-  const budget = Math.min(Math.max(Math.round(ai.budget ?? 0), 0), maxes.budget);
-  const timeline = Math.min(Math.max(Math.round(ai.timeline ?? 0), 0), maxes.timeline);
-  const business_need = Math.min(Math.max(Math.round(ai.business_need ?? 0), 0), maxes.business_need);
-  const engagement = Math.min(Math.max(Math.round(ai.engagement ?? 0), 0), maxes.engagement);
-  const strategic_fit = Math.min(Math.max(Math.round(ai.strategic_fit ?? 0), 0), maxes.strategic_fit);
-  const competition = Math.min(Math.max(Math.round(ai.competition ?? 0), 0), maxes.competition);
-  const total = authority + budget + timeline + business_need + engagement + strategic_fit + competition;
+  // Le score vient du KUNA : sans les 8 critères notés, pas de chiffre (le
+  // précédent est conservé et rien n'est écrit dans HubSpot).
+  const scoredCount = countScoredKunaEntries(ai.kuna, BANT_SCORED_KEYS);
+  if (scoredCount < BANT_SCORED_KEYS.length) {
+    throw new Error(`Score not computed: KUNA incomplete (${scoredCount}/${BANT_SCORED_KEYS.length} scored criteria, previous score kept)`);
+  }
+  const committee = sanitizeCommittee(ai.committee);
+  const kuna = reconcileKunaWithCommittee(sanitizeKuna(ai.kuna), committee) as KunaEntry[];
+  const bant = computeBantScore(kuna);
 
-  const components = [
-    { name: names[4], earned: engagement, max: maxes.engagement, filled: true },
-    { name: names[0], earned: authority, max: maxes.authority, filled: true },
-    { name: names[3], earned: business_need, max: maxes.business_need, filled: true },
-    { name: names[1], earned: budget, max: maxes.budget, filled: true },
-    { name: names[6], earned: competition, max: maxes.competition, filled: true },
-    { name: names[2], earned: timeline, max: maxes.timeline, filled: true },
-    { name: names[5], earned: strategic_fit, max: maxes.strategic_fit, filled: true },
-  ];
+  const notes = (ai.bant_notes && typeof ai.bant_notes === "object" ? ai.bant_notes : {}) as Partial<Record<BantKey, unknown>>;
+  const components: ScoreComponent[] = bantComponents(bant).map((c) => {
+    const note = typeof notes[c.key] === "string" ? (notes[c.key] as string).trim() : "";
+    return note ? { ...c, note } : c;
+  });
 
-  // Reliability = how much context was available (proxied by non-empty fields)
-  const contextFields = [p.amount, p.closedate, contactLines, engagementLines, p.description].filter(Boolean).length;
-  const reliability = Math.min(contextFields, 5) as 0 | 1 | 2 | 3 | 4 | 5;
-
-  const score: DealScore = { total, components, reliability };
+  const score: DealScore = { total: bant.total, components, reliability };
   // Format reasoning as structured bullet points
   let reasoning: string;
   if (typeof ai.reasoning === "object" && ai.reasoning !== null) {
@@ -852,15 +562,15 @@ ${NO_EM_DASH_RULE}`;
         .filter((e: DealKeyEvent | null): e is DealKeyEvent => e !== null)
     : [];
 
-  const committee = sanitizeCommittee(ai.committee);
   return {
     ...score,
+    bant,
     reasoning,
     next_action,
     next_move,
     qualification,
     key_events,
-    kuna: reconcileKunaWithCommittee(sanitizeKuna(ai.kuna), committee),
+    kuna,
     committee,
     go_live_date: sanitizeGoLiveDate(ai.go_live_date),
   };
@@ -905,11 +615,18 @@ export async function persistDealScore(
   }, { onConflict: "deal_id" });
   if (error) throw new Error(`deal_scores upsert: ${error.message}`);
 
+  // Marqueur du modèle (colonne de la migration du 30/11, best-effort) : le
+  // delta du récap de call ne compare que deux scores BANT.
+  if (!kept) {
+    const { error: smErr } = await db.from("deal_scores").update({ score_model: SCORE_MODEL }).eq("deal_id", dealId);
+    if (smErr) console.warn("[deal-scoring] score_model non écrit:", smErr.message);
+  }
+
   if (kept) {
     const { error: hErr } = await db.from("deal_score_history").insert({
       deal_id: dealId,
       score: Math.round(result.total),
-      score_model: "v1",
+      score_model: SCORE_MODEL,
       triggered_by: opts.trigger === "manual" ? "manual" : "cron",
       hubspot_written: false,
       detail: { kept_score: kept.total, reason: "synced_card_changes_only_after_a_call" },
@@ -927,7 +644,7 @@ export async function persistDealScore(
 
   // KUNA illisible (JSON tronqué) : on garde la version précédente plutôt que
   // d'effacer une qualification valide.
-  if (result.kuna) {
+  if (result.kuna?.length) {
     const { error: kErr } = await db
       .from("deal_scores")
       .update({ kuna: result.kuna, committee: result.committee, go_live_date: result.go_live_date })

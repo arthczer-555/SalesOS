@@ -1,6 +1,6 @@
 /**
  * get_deal_qualification : la qualification d'un deal telle que la fiche /deals
- * l'affiche (score /100, Next move, Path to close, KUNA, buying committee,
+ * l'affiche (score BANT /100 par lettre, Next move, KUNA, buying committee,
  * threading, récaps Claap). Même calcul que la fiche et que le brief du chat
  * coach (lib/deals/coach-brief.ts) : rien n'est recalculé ici.
  * Source agents : "hubspot" (lib/agents/tools.ts).
@@ -14,7 +14,7 @@ const defs: Anthropic.Tool[] = [
   {
     name: "get_deal_qualification",
     description:
-      "Qualification d'un deal HubSpot telle que la page Deals de CoachelloHQ l'affiche : score /100 et ses points forts / faibles, Next move (action, échéance, étapes, pourquoi), Path to close (budget, date de décision, Economic Buyer, 3 contacts actifs), KUNA sur 10 dimensions (K connu, U inconnu, N bloquant, A supposé, avec preuve et action), buying committee, contacts actifs sur 30 jours, récaps des derniers meetings Claap. Ces informations viennent du scoring de CoachelloHQ, pas de propriétés HubSpot. Trouve d'abord l'id du deal avec search_deals ou get_deals.",
+      "Qualification d'un deal HubSpot telle que la page Deals de CoachelloHQ l'affiche : score de qualification BANT /100 (Budget, Authority, Need, Timeline, 25 pts chacun, calculé en code depuis le KUNA ; seuils 40 Opportunity medium, 60 high, 80 Qualified opportunity = pipeline Sales), le détail de chaque lettre, ce qu'il faut confirmer pour passer à la bande suivante, le score en service écrit dans HubSpot, Next move (action, échéance, étapes, pourquoi), KUNA sur 10 dimensions (K connu, U inconnu, N bloquant, A supposé dit par le prospect ou déduit par nous, avec preuve et action), buying committee, contacts actifs sur 30 jours, récaps des derniers meetings Claap. Ces informations viennent du scoring de CoachelloHQ, pas de propriétés HubSpot. Ne couvre pas : concurrence, sponsor exécutif et threading dans le score (affichés, non notés). Trouve d'abord l'id du deal avec search_deals ou get_deals.",
     input_schema: {
       type: "object" as const,
       properties: {

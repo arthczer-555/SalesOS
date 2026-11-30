@@ -14,6 +14,11 @@
 // = Qualified opportunity du pipeline Sales).
 
 import { hubspotFetch } from "@/lib/hubspot";
+import type { ScoreBand } from "@/lib/deals/bant";
+
+// Seuils et bandes du score : définis dans le module pur lib/deals/bant.ts
+// (importable côté client), réexportés ici pour les lecteurs existants.
+export { SCORE_THRESHOLDS, scoreBand, SCORE_BAND_LABELS, SCORE_BAND_DISPLAY, type ScoreBand } from "@/lib/deals/bant";
 
 export const PIPELINE_IDS = {
   prospection: "4371889393",
@@ -36,8 +41,6 @@ export type StageRole =
   | "customer_success"
   | "won"
   | "lost";
-
-export type ScoreBand = "low" | "medium" | "high" | "qualified";
 
 export interface StageDef {
   id: string;
@@ -163,22 +166,7 @@ export function isWonDealById(deal: { hs_is_closed_won?: boolean | string | null
 
 // ── Score et bandes ─────────────────────────────────────────────────────────
 
-/** Seuils du workflow [PIPE] 01, définis une seule fois. */
-export const SCORE_THRESHOLDS = { medium: 40, high: 60, qualified: 80 } as const;
-
-export function scoreBand(score: number): ScoreBand {
-  if (score >= SCORE_THRESHOLDS.qualified) return "qualified";
-  if (score >= SCORE_THRESHOLDS.high) return "high";
-  if (score >= SCORE_THRESHOLDS.medium) return "medium";
-  return "low";
-}
-
-export const SCORE_BAND_LABELS: Record<ScoreBand, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  qualified: "Qualified",
-};
+// SCORE_THRESHOLDS, scoreBand et SCORE_BAND_LABELS : voir lib/deals/bant.ts (réexportés en tête de fichier).
 
 export interface EnrollmentInput {
   pipeline?: string | null;

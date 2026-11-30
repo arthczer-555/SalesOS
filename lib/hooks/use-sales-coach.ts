@@ -5,6 +5,7 @@ import type {
 } from "@/lib/guides/sales-coach";
 import type { DealSnapshot, CompanyMatchSnapshot } from "@/lib/hubspot";
 import type { TalkRatio } from "@/lib/sales-coach/talk-ratio";
+import type { NoDealCheck } from "@/lib/sales-coach/no-deal-labels";
 
 export type Audience = "prospect" | "client";
 
@@ -61,6 +62,15 @@ export interface SalesCoachListItem {
   error_message: string | null;
   participants: MeetingParticipant[] | null;
   primary_contact: { name: string; email: string } | null;
+  /** Compte du meeting : société de la carte, sinon celle trouvée par le domaine (liste seulement). */
+  account?: { id: string; name: string | null } | null;
+}
+
+/** Facette du filtre Company de la liste. */
+export interface SalesCoachCompanyOption {
+  id: string;
+  name: string;
+  count: number;
 }
 
 export interface SalesCoachDetail extends SalesCoachListItem {
@@ -73,21 +83,26 @@ export interface SalesCoachDetail extends SalesCoachListItem {
   email_draft: { subject: string; body: string; generated_at: string } | null;
   claap_event_id: string | null;
   updated_at: string;
+  /** Meeting sans carte : décision Slack (migration sales_coach_no_deal.sql). */
+  no_deal_check?: NoDealCheck | null;
 }
 
 interface ListResponse {
   analyses: SalesCoachListItem[];
   isAdmin: boolean;
+  companies?: SalesCoachCompanyOption[];
 }
 
 export function useSalesCoachList(
   ownerFilter: "mine" | "all" = "mine",
   dateRange?: { from?: string; to?: string },
+  companyId?: string,
 ) {
   const params = new URLSearchParams();
   if (ownerFilter === "all") params.set("owner", "all");
   if (dateRange?.from) params.set("from", dateRange.from);
   if (dateRange?.to) params.set("to", dateRange.to);
+  if (companyId) params.set("company", companyId);
   const qs = params.toString();
   const key = `/api/sales-coach/list${qs ? `?${qs}` : ""}`;
   const { data, error, isLoading, mutate } = useSWR<ListResponse>(key, {
@@ -104,6 +119,7 @@ export function useSalesCoachList(
   return {
     analyses: data?.analyses ?? [],
     isAdmin: data?.isAdmin ?? false,
+    companies: data?.companies ?? [],
     isLoading,
     error: error ? (error instanceof Error ? error.message : "Erreur de chargement") : "",
     reload: () => mutate(),

@@ -5,15 +5,19 @@
 
 export const KUNA_METHOD_PROMPT = `=== QUALIFICATION KUNA (10 dimensions) ===
 
-KUNA mesure ce que l'on SAIT réellement, pas ce que le score suppose. Pour chaque dimension, choisis UN statut :
+KUNA mesure ce que l'on SAIT réellement. Pour chaque dimension, choisis UN statut :
 - "K" (Known) : confirmé EXPLICITEMENT par le prospect dans un échange daté (email, call, meeting, Claap). Source obligatoire. Sans source datée, jamais "K".
-- "A" (Assumption) : ce qu'on croit vrai sans confirmation du prospect. Exemples : montant saisi par l'AE dans le CRM, champ CRM non corroboré, enthousiasme interprété comme du pouvoir de décision, concurrent "juste en benchmark" sans l'avoir demandé, budget supposé parce qu'on a demandé un devis.
+- "A" (Assumption) : ce qu'on croit vrai sans confirmation complète du prospect. Précise alors sa base dans "basis" :
+  - "prospect" : le prospect l'a DIT, mais de façon partielle ou non validée ("on a une enveloppe autour de 20k", "on vise novembre", "la DRH validera", "c'est pour nos 3 000 vendeurs" sans objectif). Source datée de l'échange obligatoire.
+  - "internal" : c'est NOTRE déduction : montant saisi par l'AE dans le CRM, proposition ou devis envoyé par Coachello, champ CRM non corroboré, enthousiasme interprété comme du pouvoir de décision, concurrent "juste en benchmark" sans l'avoir demandé, budget supposé parce qu'on a demandé un devis.
 - "N" (Need to know) : inconnu CRITIQUE qui bloque l'avancée au stage actuel (ex. budget, date ou EB inconnus alors qu'une proposition est envoyée).
 - "U" (Unknown) : inconnu, mais pas encore bloquant à ce stage.
-IMPORTANT : les planchers "STAGES AVANCÉS" valent pour le SCORE uniquement. Ne déduis JAMAIS un "K" du stage : stage avancé sans preuve = "A".
+Ne déduis JAMAIS un "K" de l'étape du deal : étape avancée sans preuve = "A" avec basis "internal". En cas de doute entre "K" et "A", choisis "A".
 Règles strictes :
-- economic_buyer = "K" UNIQUEMENT si la personne qui signe est identifiée avec certitude ET a été rencontrée (call/meeting). "Signature probable", "décideur supposé" ou redirection vers quelqu'un d'autre = "A" ou "N". Doit être cohérent avec committee : l'economic_buyer du committee a alors le status "talked".
+- budget = "K" UNIQUEMENT si le prospect a validé une ligne budgétaire ET un montant. Un montant proposé PAR Coachello n'est pas une validation du prospect.
+- economic_buyer = "K" UNIQUEMENT si la personne qui signe est identifiée avec certitude ET a été rencontrée (call/meeting). Nommée par le prospect mais jamais rencontrée = "A" basis "prospect". "Signature probable", "décideur supposé" = "A" basis "internal" ou "N". Doit être cohérent avec committee : l'economic_buyer du committee a alors le status "talked".
 - champion = "K" UNIQUEMENT si sa force a été testée (il a déjà obtenu un accès à l'EB ou fait avancer la décision). Enthousiaste mais jamais testé = "A".
+- decision_date = "K" UNIQUEMENT si le prospect a donné une date de décision (ou de déploiement) ferme. "Plutôt en novembre", "après le comité" sans date = "A" basis "prospect". Une date passée sans nouvelle confirmation n'est plus "K".
 
 Dimensions (clé : définition) :
 - budget : ligne budgétaire confirmée ET montant

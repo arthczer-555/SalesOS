@@ -29,7 +29,7 @@ import { postMessage } from "../slack/api";
 import { dmRecipient, findArthurFallbackRecipient } from "../slack/lookup";
 import { resolveSlackUser } from "../slack/user-resolve";
 import { saveThreadMessages } from "../slack/chat-thread";
-import { fetchScoredDealData, type DigestDeal, type Owner } from "./ae-digest";
+import { fetchScoredDealData, HOT_SCORE, type DigestDeal, type Owner } from "./ae-digest";
 
 const SENTINEL_OWNER = "__channel_recap__";
 const RECAP_CHANNEL = () => process.env.DEALS_RECAP_CHANNEL || "#11-everything-prospects";
@@ -94,7 +94,7 @@ function renderRecap(args: {
     ``,
     `*${deals.length} open deals scored* on the Sales pipeline${totalAmount > 0 ? ` · ${fmtAmount(totalAmount)} total` : ""}`,
     ``,
-    bucketLine(":fire:", "Hot (score ≥ 70)", hot),
+    bucketLine(":fire:", `Hot (score ≥ ${HOT_SCORE})`, hot),
     bucketLine(":rotating_light:", "At risk - weak score, work them", atRisk),
     bucketLine(":skull:", "Going cold (>45d silent) - relaunch or close lost", cold),
   ];
@@ -149,7 +149,7 @@ function renderSeedContext(args: {
       `owner: ${ownerName(owners.get(d.ownerId), d.ownerId)}`,
       d.amount ? fmtAmount(d.amount) : "no amount",
       d.stageLabel ? `stage: ${d.stageLabel}` : null,
-      `score: ${d.score}/110`,
+      `score: ${d.score}/100`,
       `bucket: ${d.bucket}`,
       d.daysSilent !== null ? `${d.daysSilent}d silent` : null,
       d.missing.length ? `missing qualification: ${d.missing.join(", ")}` : null,
@@ -161,7 +161,7 @@ function renderSeedContext(args: {
 
   return [
     `[Automated context - scored deals dataset behind the recap posted on ${dateLabel}]`,
-    `Buckets: hot = score ≥ 70, cold = >45 days silent, at_risk = the rest. Scores are out of 110.`,
+    `Buckets: hot = score ≥ ${HOT_SCORE}, cold = >45 days silent, at_risk = the rest. Scores are BANT qualification scores out of 100 (Budget, Authority, Need, Timeline, 25 each; 40 = Opportunity medium, 60 = high, 80 = Qualified opportunity).`,
     `When someone asks about a deal, answer from this dataset first, and use your HubSpot tools (get_deal_activity, search_deals, get_deals) to dig deeper when needed. Deal ids are in brackets.`,
     ``,
     ...rows,

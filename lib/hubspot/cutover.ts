@@ -66,7 +66,13 @@ export const CUTOVER_SETTINGS = {
     values: ["on", "skip"],
     default: "on",
     live: [],
-    description: "Bi-monthly scoring cron and its digest. skip = the cron does nothing until set back to on.",
+    description: "Bi-monthly scoring batch (Batch API, deals that changed since their last score) and the reading of its results. skip = nothing is submitted or read until set back to on.",
+  },
+  scoring_digest: {
+    values: ["off", "on"],
+    default: "off",
+    live: [],
+    description: "AE deal review digest and #11 scoring recap, sent once the bi-monthly scoring batch is processed. off = not sent (the digest has not gone out since 01/11, to be redesigned).",
   },
   slack_confirm_reaction: {
     values: ["off", "on"],

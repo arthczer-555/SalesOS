@@ -1,74 +1,78 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, CheckCircle2, ChevronDown, RefreshCw, XCircle, Zap } from "lucide-react";
-import { reliabilityColor, reliabilityLabel, scoreBadge, type DealScore } from "@/lib/deal-scoring";
-import type { DealThreading } from "@/lib/deals/kuna";
+import { AlertTriangle, ChevronDown, Lock, RefreshCw, Target, Zap } from "lucide-react";
+import { scoreBadge, type DealScore } from "@/lib/deal-scoring";
+import {
+  BANT_LOCK_MIN,
+  BANT_UNSCORED_KEYS,
+  computeBantScore,
+  criterionEvidence,
+  CRITERION_EVIDENCE_LABELS,
+  CRITERION_GOALS,
+  isBantComponents,
+  nextBandGap,
+  SCORE_BAND_DISPLAY,
+  SCORE_THRESHOLDS,
+  type BantLevel,
+  type CriterionEvidence,
+} from "@/lib/deals/bant";
+import { KUNA_DIMENSIONS, type DealThreading, type KunaEntry } from "@/lib/deals/kuna";
 import { COLORS } from "@/lib/design/tokens";
 import { Card } from "@/components/ui/card";
-import { ProgressBar } from "@/components/ui/progress-bar";
 import type { DealEvent } from "../_helpers";
 import { daysSince, timeAgo } from "../_helpers";
 import { BlockTitle } from "./kuna-ui";
 
-// Couleurs des labels de score (mêmes seuils que scoreBadge, textes assombris
-// pour le contraste).
-const SCORE_TONE: Record<string, { ring: string; text: string }> = {
-  "High Priority": { ring: "#16a34a", text: "#166534" },
-  "On Track": { ring: "#ca8a04", text: "#854d0e" },
-  Fragile: { ring: "#ea580c", text: "#9a3412" },
-  "At Risk": { ring: "#dc2626", text: "#b91c1c" },
-};
+// ─── Pastille de score ──────────────────────────────────────────────────────
 
-function ScoreRing({ value, color }: { value: number; color: string }) {
-  const size = 56;
-  const stroke = 6;
-  const r = (size - stroke) / 2;
-  const circ = 2 * Math.PI * r;
-  const dash = (Math.max(0, Math.min(100, value)) / 100) * circ;
+/** Score + bande HubSpot (Opportunity low / medium / high, Qualified opportunity). */
+export function ScorePill({ total, size = "md" }: { total: number; size?: "sm" | "md" }) {
+  const badge = scoreBadge(total);
   return (
-    <svg role="img" aria-label={`Deal score ${value} out of 100`} width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ flexShrink: 0 }}>
-      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={COLORS.line} strokeWidth={stroke} />
-      <circle
-        cx={size / 2}
-        cy={size / 2}
-        r={r}
-        fill="none"
-        stroke={color}
-        strokeWidth={stroke}
-        strokeLinecap="round"
-        strokeDasharray={`${dash} ${circ}`}
-        transform={`rotate(-90 ${size / 2} ${size / 2})`}
-      />
-      <text x="50%" y="50%" dominantBaseline="central" textAnchor="middle" fontSize="17" fontWeight="700" fill={COLORS.ink0}>
-        {value}
-      </text>
-    </svg>
+    <span
+      title={`Qualification score ${total}/100 (BANT)`}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 6,
+        height: size === "sm" ? 22 : 24,
+        padding: "0 9px",
+        borderRadius: 999,
+        background: badge.bg,
+        color: badge.text,
+        fontSize: 12,
+        fontWeight: 600,
+        whiteSpace: "nowrap",
+        flexShrink: 0,
+      }}
+    >
+      <span style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{total}</span>
+      {badge.label}
+    </span>
   );
 }
 
-function Fact({ label, value, sub, tone }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: "err" | "muted" }) {
+const Sep = () => <span aria-hidden="true" style={{ width: 1, height: 14, background: COLORS.lineStrong, flexShrink: 0 }} />;
+
+function Fact({ children, tone }: { children: React.ReactNode; tone?: "err" | "muted" }) {
   return (
-    <div style={{ minWidth: 0 }}>
-      <dt style={{ fontSize: 12, color: COLORS.ink2 }}>{label}</dt>
-      <dd style={{ margin: "5px 0 0", fontSize: 14, fontWeight: 600, color: tone === "err" ? COLORS.err : tone === "muted" ? COLORS.ink3 : COLORS.ink0 }}>
-        {value}
-        {sub && <span style={{ fontWeight: 400, color: tone === "err" ? COLORS.err : COLORS.ink2 }}> · {sub}</span>}
-      </dd>
-    </div>
+    <span style={{ fontSize: 12.5, whiteSpace: "nowrap", color: tone === "err" ? COLORS.err : tone === "muted" ? COLORS.ink3 : COLORS.ink2 }}>
+      {children}
+    </span>
   );
 }
+
+const strong = (s: React.ReactNode, color: string = COLORS.ink0) => <b style={{ fontWeight: 600, color }}>{s}</b>;
 
 /**
- * Ligne de résumé sous le nom du deal : note /100 compacte (l'ancienne note,
- * détails dépliables) + faits clés (montant, close date, dernière réponse du
- * prospect, âge du deal).
+ * Deuxième ligne de l'en-tête compact : pastille de score + faits clés
+ * (montant, close date, dernière réponse du prospect, âge). Le détail du score
+ * est dans la carte BANT, en tête du body.
  */
 export function DealHeaderSummary({
   score,
   scoredAt,
-  detailsOpen,
-  onToggleDetails,
   onRescore,
   rescoring,
   amountNum,
@@ -77,11 +81,10 @@ export function DealHeaderSummary({
   stageLabel,
   events,
   threading,
+  trailing,
 }: {
   score: DealScore | null;
   scoredAt: string | null;
-  detailsOpen: boolean;
-  onToggleDetails: () => void;
   onRescore: () => void;
   rescoring: boolean;
   amountNum: number;
@@ -90,10 +93,9 @@ export function DealHeaderSummary({
   stageLabel: string;
   events: DealEvent[];
   threading: DealThreading;
+  /** Élément aligné à droite (stepper compact). */
+  trailing?: React.ReactNode;
 }) {
-  const badge = score ? scoreBadge(score.total) : null;
-  const tone = badge ? SCORE_TONE[badge.label] ?? { ring: badge.color, text: badge.color } : null;
-
   const closeDelta = daysSince(closedate); // > 0 = dépassée
   const closeLabel = closedate
     ? new Date(closedate).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
@@ -104,166 +106,356 @@ export function DealHeaderSummary({
   const inStage = stageEntry ? daysSince(stageEntry.iso) : null;
 
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "16px 32px" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 14, paddingRight: 32, borderRight: `1px solid ${COLORS.line}` }}>
-        {score && badge && tone ? (
-          <>
-            <ScoreRing value={score.total} color={tone.ring} />
-            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-              <span style={{ fontSize: 15, fontWeight: 700, color: tone.text }}>{badge.label}</span>
-              <span style={{ fontSize: 12, color: COLORS.ink2 }}>
-                <span style={{ color: reliabilityColor(score.reliability), fontWeight: 600 }}>{reliabilityLabel(score.reliability)}</span>
-                {scoredAt ? ` · scored ${timeAgo(scoredAt).toLowerCase()}` : ""}
-              </span>
-              <button
-                type="button"
-                onClick={onToggleDetails}
-                aria-expanded={detailsOpen}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 4,
-                  padding: 0,
-                  border: "none",
-                  background: "transparent",
-                  fontSize: 12,
-                  fontWeight: 600,
-                  color: COLORS.brand,
-                  cursor: "pointer",
-                  alignSelf: "flex-start",
-                }}
-              >
-                Score details
-                <ChevronDown size={12} style={{ transform: detailsOpen ? "rotate(180deg)" : "none", transition: "transform 0.15s" }} />
-              </button>
-            </div>
-          </>
+    <div style={{ display: "flex", alignItems: "center", gap: "8px 12px", flexWrap: "wrap", minWidth: 0 }}>
+      {score ? (
+        <span title={scoredAt ? `Scored ${timeAgo(scoredAt).toLowerCase()}` : undefined} style={{ display: "inline-flex" }}>
+          <ScorePill total={score.total} />
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={onRescore}
+          disabled={rescoring}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            height: 24,
+            padding: "0 10px",
+            borderRadius: 999,
+            border: "none",
+            background: COLORS.brand,
+            color: "#fff",
+            fontSize: 12,
+            fontWeight: 600,
+            cursor: rescoring ? "default" : "pointer",
+            opacity: rescoring ? 0.7 : 1,
+          }}
+        >
+          {rescoring ? <RefreshCw size={12} className="animate-spin" /> : <Zap size={12} />}
+          {rescoring ? "Scoring…" : "Score this deal"}
+        </button>
+      )}
+      <Fact tone={amountNum > 0 ? undefined : "muted"}>{amountNum > 0 ? strong(`${(amountNum / 1000).toFixed(0)}k€`) : "No amount"}</Fact>
+      <Sep />
+      <Fact tone={!closeLabel ? "muted" : closeDelta !== null && closeDelta > 0 ? "err" : undefined}>
+        Close {closeLabel ? strong(closeLabel, closeDelta !== null && closeDelta > 0 ? COLORS.err : COLORS.ink0) : "not set"}
+        {closeLabel && closeDelta !== null
+          ? closeDelta > 0 ? ` · overdue ${closeDelta}d` : closeDelta === 0 ? " · today" : ` · in ${-closeDelta}d`
+          : ""}
+      </Fact>
+      <Sep />
+      <Fact tone={lastReply ? undefined : "err"}>
+        {lastReply ? (
+          <>Last reply {strong(timeAgo(lastReply.lastInboundAt).toLowerCase())} · {(lastReply.name || lastReply.email).split(" ")[0]}</>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <span style={{ fontSize: 13, color: COLORS.ink2 }}>Not scored yet</span>
-            <button
-              type="button"
-              onClick={onRescore}
-              disabled={rescoring}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "6px 12px",
-                borderRadius: 8,
-                border: "none",
-                background: COLORS.brand,
-                color: "#fff",
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: rescoring ? "default" : "pointer",
-                opacity: rescoring ? 0.7 : 1,
-              }}
-            >
-              {rescoring ? <RefreshCw size={12} className="animate-spin" /> : <Zap size={12} />}
-              {rescoring ? "Scoring…" : "Score this deal"}
-            </button>
-          </div>
+          `No reply in ${threading.windowDays} days`
         )}
-      </div>
-
-      <dl style={{ flex: "1 1 420px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 16, margin: 0 }}>
-        <Fact
-          label="Amount"
-          value={amountNum > 0 ? `${(amountNum / 1000).toFixed(0)}k€` : "No amount"}
-          tone={amountNum > 0 ? undefined : "muted"}
-        />
-        <Fact
-          label="Close date"
-          value={closeLabel ?? "Not set"}
-          sub={
-            closeDelta === null
-              ? undefined
-              : closeDelta > 0
-                ? `overdue ${closeDelta}d`
-                : closeDelta === 0
-                  ? "today"
-                  : `in ${-closeDelta} days`
-          }
-          tone={!closeLabel ? "muted" : closeDelta !== null && closeDelta > 0 ? "err" : undefined}
-        />
-        <Fact
-          label="Last prospect reply"
-          value={lastReply ? timeAgo(lastReply.lastInboundAt) : `None in ${threading.windowDays} days`}
-          sub={lastReply ? (lastReply.name || lastReply.email).split(" ")[0] : undefined}
-          tone={lastReply ? undefined : "err"}
-        />
-        <Fact
-          label="Age"
-          value={age !== null ? `${age} days` : "-"}
-          sub={inStage !== null ? `${inStage} in stage` : undefined}
-        />
-      </dl>
+      </Fact>
+      <Sep />
+      <Fact>
+        {age !== null ? strong(`${age} d`) : "-"}
+        {inStage !== null ? ` · ${inStage} in stage` : ""}
+      </Fact>
+      {trailing && <div style={{ marginLeft: "auto", minWidth: 0 }}>{trailing}</div>}
     </div>
   );
 }
 
+// ─── Carte BANT ─────────────────────────────────────────────────────────────
+
+const LEVEL_TONE: Record<BantLevel, { fg: string; bg: string }> = {
+  strong: { fg: "#15803d", bg: "#dcfce7" },
+  partial: { fg: "#c2410c", bg: "#fff7ed" },
+  weak: { fg: "#b91c1c", bg: "#fef2f2" },
+};
+
+const EVIDENCE_TONE: Record<CriterionEvidence, { fg: string; bg: string }> = {
+  confirmed: { fg: "#166534", bg: "#dcfce7" },
+  stated: { fg: "#9a3412", bg: "#fff7ed" },
+  assumed: { fg: "#b91c1c", bg: "#fef2f2" },
+  unknown: { fg: "#52525b", bg: "#f1f1f4" },
+};
+
+function EvidenceChip({ evidence }: { evidence: CriterionEvidence }) {
+  const tone = EVIDENCE_TONE[evidence];
+  return (
+    <span style={{ justifySelf: "start", padding: "2px 8px", borderRadius: 999, fontSize: 11.5, fontWeight: 600, background: tone.bg, color: tone.fg, whiteSpace: "nowrap" }}>
+      {CRITERION_EVIDENCE_LABELS[evidence]}
+    </span>
+  );
+}
+
+const fmtPoints = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+
+const CRITERIA_GRID = "minmax(120px, 150px) 92px 52px minmax(0, 1.4fr) minmax(0, 1fr)";
+
+function CriteriaTable({ rows }: { rows: { key: string; label: string; evidence: CriterionEvidence; points: string | null; entry: KunaEntry | null }[] }) {
+  const th: React.CSSProperties = { fontSize: 11, fontWeight: 600, color: COLORS.ink3, textTransform: "uppercase", letterSpacing: "0.04em" };
+  return (
+    <div style={{ border: `1px solid ${COLORS.line}`, borderRadius: 10, overflowX: "auto" }}>
+      <div style={{ minWidth: 640 }}>
+        <div style={{ display: "grid", gridTemplateColumns: CRITERIA_GRID, gap: 12, padding: "8px 14px", background: COLORS.bgSoft }}>
+          <span style={th}>Criterion</span>
+          <span style={th}>Evidence</span>
+          <span style={th}>Points</span>
+          <span style={th}>What we know</span>
+          <span style={th}>Next action</span>
+        </div>
+        {rows.map((r) => (
+          <div key={r.key} style={{ display: "grid", gridTemplateColumns: CRITERIA_GRID, gap: 12, padding: "10px 14px", borderTop: `1px solid ${COLORS.line}`, fontSize: 12.5, alignItems: "start" }}>
+            <span style={{ fontWeight: 600, color: COLORS.ink0 }}>{r.label}</span>
+            <EvidenceChip evidence={r.evidence} />
+            <span style={{ fontWeight: 600, color: COLORS.ink0, fontVariantNumeric: "tabular-nums" }}>{r.points ?? "-"}</span>
+            <span style={{ color: COLORS.ink1, lineHeight: 1.45 }}>
+              {r.entry?.evidence || "No signal."}
+              {r.entry?.source ? <span style={{ color: COLORS.ink3 }}> · {r.entry.source}</span> : null}
+            </span>
+            <span style={{ color: COLORS.ink2, lineHeight: 1.45 }}>{r.entry?.action || "-"}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function BandLadder({ total }: { total: number }) {
+  const band = scoreBadge(total).band;
+  const seg = (from: number, to: number, bg: string) => <span style={{ width: `${to - from}%`, background: bg }} />;
+  const label = (text: string, active: boolean) => (
+    <span style={{ color: active ? scoreBadge(total).text : COLORS.ink3, fontWeight: active ? 600 : 400, whiteSpace: "nowrap" }}>{text}</span>
+  );
+  return (
+    <div style={{ width: 340, maxWidth: "100%" }} aria-label={`Score ${total} out of 100, ${SCORE_BAND_DISPLAY[band]}`}>
+      <div style={{ position: "relative" }}>
+        <div style={{ display: "flex", height: 8, borderRadius: 4, overflow: "hidden" }}>
+          {seg(0, SCORE_THRESHOLDS.medium, "#fde2e2")}
+          {seg(SCORE_THRESHOLDS.medium, SCORE_THRESHOLDS.high, "#ffedd5")}
+          {seg(SCORE_THRESHOLDS.high, SCORE_THRESHOLDS.qualified, "#ecfccb")}
+          {seg(SCORE_THRESHOLDS.qualified, 100, "#dcfce7")}
+        </div>
+        <span
+          aria-hidden="true"
+          style={{ position: "absolute", top: -4, left: `${Math.max(0, Math.min(100, total))}%`, width: 3, height: 16, marginLeft: -1.5, borderRadius: 2, background: COLORS.ink0 }}
+        />
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "40fr 20fr 20fr 20fr", marginTop: 6, fontSize: 11 }}>
+        {label("Low", band === "low")}
+        {label(`Medium ${SCORE_THRESHOLDS.medium}`, band === "medium")}
+        {label(`High ${SCORE_THRESHOLDS.high}`, band === "high")}
+        {label(`Qualified ${SCORE_THRESHOLDS.qualified}`, band === "qualified")}
+      </div>
+    </div>
+  );
+}
+
+const kunaLabelOf = (key: string) => KUNA_DIMENSIONS.find((d) => d.key === key)?.label ?? key;
+
 /**
- * Détail de la note /100 (déplié depuis le header) : raisonnement de l'IA
- * (✓ ✗ ⚠) et les 7 composantes.
+ * Score de qualification BANT : 4 lettres sur 25 calculées depuis le KUNA,
+ * dépliables critère par critère (le KUNA complet vit ici : plus de carte KUNA
+ * ni de Path to close). Le total affiché en tête de fiche est le score en
+ * service ; s'il diffère du calcul courant (carte synchronisée, ancien modèle),
+ * la carte le dit.
  */
-export function DealScoreDetails({ score, reasoning }: { score: DealScore; reasoning: string | null }) {
-  const lines = (reasoning ?? "").split("\n").filter(Boolean);
-  const structured = lines.some((l) => /^[✓✗⚠]/.test(l));
+export function DealBantCard({
+  score,
+  kuna,
+  reasoning,
+  onRescore,
+  rescoring,
+}: {
+  score: DealScore | null;
+  kuna: KunaEntry[] | null;
+  reasoning: string | null;
+  onRescore: () => void;
+  rescoring: boolean;
+}) {
+  const [open, setOpen] = React.useState<Set<string>>(new Set());
+  const [showAll, setShowAll] = React.useState(false);
+
+  const alerts = (reasoning ?? "").split("\n").filter((l) => l.startsWith("⚠")).map((l) => l.replace(/^⚠\s*/, ""));
+
+  if (!kuna) {
+    return (
+      <Card padding={20} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <span style={{ fontSize: 15, fontWeight: 600, color: COLORS.ink0 }}>Qualification score (BANT) not computed yet</span>
+        <span style={{ fontSize: 13, color: COLORS.ink2, lineHeight: 1.5 }}>
+          Rescore this deal to read the budget, decision date, Economic Buyer, champion and the other criteria from the exchanges.
+        </span>
+        <button
+          type="button"
+          onClick={onRescore}
+          disabled={rescoring}
+          style={{
+            alignSelf: "flex-start",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            padding: "8px 14px",
+            borderRadius: 8,
+            border: "none",
+            background: COLORS.ink0,
+            color: "#fff",
+            fontSize: 13,
+            fontWeight: 600,
+            cursor: rescoring ? "default" : "pointer",
+            opacity: rescoring ? 0.7 : 1,
+          }}
+        >
+          {rescoring ? <RefreshCw size={13} className="animate-spin" /> : <Zap size={13} />}
+          {rescoring ? "Scoring…" : "Rescore"}
+        </button>
+      </Card>
+    );
+  }
+
+  const bant = computeBantScore(kuna);
+  const gap = nextBandGap(kuna);
+  const storedIsBant = !!score && isBantComponents(score.components);
+  const notes = new Map((storedIsBant ? score!.components : []).filter((c) => c.key && c.note).map((c) => [c.key as string, c.note as string]));
+  const inServiceDiffers = !!score && (!storedIsBant || score.total !== bant.total);
+  const allOpen = showAll;
+  const isOpen = (key: string) => allOpen || open.has(key);
+  const toggle = (key: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+
+  const unscored = BANT_UNSCORED_KEYS.map((key) => {
+    const entry = kuna.find((e) => e.key === key) ?? null;
+    return { key, label: kunaLabelOf(key), evidence: criterionEvidence(entry), points: null, entry };
+  });
+
   return (
     <Card padding={20}>
-      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-        <BlockTitle title="Score details" subtitle="Why the deal scores what it scores, dimension by dimension" />
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 24 }}>
-          {lines.length > 0 && (
-            <div style={{ flex: "2 1 360px", minWidth: 0, display: "flex", flexDirection: "column", gap: 8 }}>
-              {structured ? (
-                lines.map((line, i) => {
-                  const isOk = line.startsWith("✓");
-                  const isErr = line.startsWith("✗");
-                  const Icon = isOk ? CheckCircle2 : isErr ? XCircle : AlertTriangle;
-                  const fg = isOk ? COLORS.ok : isErr ? COLORS.err : COLORS.warn;
-                  const bg = isOk ? COLORS.okBg : isErr ? COLORS.errBg : COLORS.warnBg;
-                  return (
-                    <div key={i} style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-                      <span
-                        style={{
-                          width: 22,
-                          height: 22,
-                          borderRadius: 999,
-                          background: bg,
-                          color: fg,
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          flexShrink: 0,
-                        }}
-                      >
-                        <Icon size={14} strokeWidth={2.25} />
-                      </span>
-                      <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: COLORS.ink0 }}>{line.replace(/^[✓✗⚠]\s*/, "")}</p>
-                    </div>
-                  );
-                })
-              ) : (
-                <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: COLORS.ink0 }}>{reasoning}</p>
-              )}
-            </div>
-          )}
-          <div style={{ flex: "1 1 260px", minWidth: 0, display: "flex", flexDirection: "column", gap: 9 }}>
-            {score.components.map((c) => (
-              <div key={c.name}>
-                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
-                  <span style={{ fontSize: 12, color: COLORS.ink1 }}>{c.name}</span>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: COLORS.ink0, fontVariantNumeric: "tabular-nums" }}>
-                    {c.earned}/{c.max}
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 20, flexWrap: "wrap" }}>
+          <div style={{ minWidth: 0, flex: "1 1 320px" }}>
+            <BlockTitle
+              title="Qualification score (BANT)"
+              subtitle={`Each letter is out of 25, computed from the evidence on its criteria. ${SCORE_THRESHOLDS.qualified}+ moves the card to the Sales pipeline.`}
+            />
+            <button
+              type="button"
+              onClick={() => setShowAll((v) => !v)}
+              aria-expanded={showAll}
+              style={{ marginTop: 8, padding: 0, border: "none", background: "transparent", fontSize: 12.5, fontWeight: 600, color: COLORS.brand, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}
+            >
+              {showAll ? "Hide the criteria" : `Show all ${KUNA_DIMENSIONS.length} criteria (KUNA)`}
+              <ChevronDown size={13} style={{ transform: showAll ? "rotate(180deg)" : "none", transition: "transform 0.15s" }} />
+            </button>
+          </div>
+          <BandLadder total={bant.total} />
+        </div>
+
+        {inServiceDiffers && (
+          <p style={{ margin: 0, padding: "8px 12px", borderRadius: 8, background: COLORS.bgSoft, border: `1px solid ${COLORS.line}`, fontSize: 12, lineHeight: 1.5, color: COLORS.ink2 }}>
+            Score in service: {strong(String(score!.total))}
+            {storedIsBant ? "" : " (previous scoring model)"}. The BANT score below ({bant.total}) applies at the next scored call
+            {storedIsBant ? ", as this card is synced with HubSpot" : " or rescore"}.
+          </p>
+        )}
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          {bant.pillars.map((p) => {
+            const tone = LEVEL_TONE[p.level];
+            const expanded = isOpen(p.key);
+            const note = notes.get(p.key) || p.criteria.map((c) => `${c.label} ${CRITERION_EVIDENCE_LABELS[c.evidence].toLowerCase()}`).join(", ");
+            return (
+              <div key={p.key}>
+                <button
+                  type="button"
+                  onClick={() => toggle(p.key)}
+                  aria-expanded={expanded}
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "32px minmax(80px, 120px) minmax(0, 1fr) minmax(80px, 180px) 48px 16px",
+                    alignItems: "center",
+                    gap: 14,
+                    width: "100%",
+                    padding: "9px 8px",
+                    border: "none",
+                    borderRadius: 10,
+                    background: expanded ? COLORS.bgSoft : "transparent",
+                    textAlign: "left",
+                    font: "inherit",
+                    color: "inherit",
+                    cursor: "pointer",
+                  }}
+                >
+                  <span style={{ width: 32, height: 32, borderRadius: 8, background: tone.bg, color: tone.fg, fontWeight: 700, fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    {p.letter}
                   </span>
-                </div>
-                <ProgressBar value={(c.earned / c.max) * 100} max={100} height={4} variant="brand" />
+                  <span style={{ fontSize: 13.5, fontWeight: 600, color: COLORS.ink0 }}>{p.label}</span>
+                  <span style={{ fontSize: 12.5, color: COLORS.ink1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={note}>
+                    {note}
+                  </span>
+                  <span style={{ height: 6, borderRadius: 3, background: COLORS.line, overflow: "hidden", display: "block" }}>
+                    <span style={{ display: "block", height: 6, width: `${(p.earned / p.max) * 100}%`, background: tone.fg, borderRadius: 3 }} />
+                  </span>
+                  <span style={{ fontSize: 13, fontWeight: 600, textAlign: "right", color: COLORS.ink0, fontVariantNumeric: "tabular-nums" }}>
+                    {p.earned}/{p.max}
+                  </span>
+                  <ChevronDown size={14} color={COLORS.ink3} style={{ transform: expanded ? "rotate(180deg)" : "none", transition: "transform 0.15s" }} />
+                </button>
+                {expanded && (
+                  <div style={{ margin: "4px 0 10px 54px" }}>
+                    <CriteriaTable
+                      rows={p.criteria.map((c) => ({ key: c.key, label: c.label, evidence: c.evidence, points: `${fmtPoints(c.points)}/${c.weight}`, entry: c.entry }))}
+                    />
+                  </div>
+                )}
               </div>
+            );
+          })}
+        </div>
+
+        {showAll ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: COLORS.ink1 }}>Not scored</span>
+            <CriteriaTable rows={unscored} />
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 20px", padding: "10px 12px", borderRadius: 10, background: COLORS.bgSoft, fontSize: 12.5, color: COLORS.ink2 }}>
+            <span style={{ fontWeight: 600, color: COLORS.ink0 }}>Not scored</span>
+            {unscored.map((u) => (
+              <span key={u.key} title={u.entry?.evidence || undefined}>
+                {u.label}: {CRITERION_EVIDENCE_LABELS[u.evidence].toLowerCase()}
+              </span>
             ))}
           </div>
-        </div>
+        )}
+
+        {gap.target && gap.threshold !== null && gap.steps.length > 0 && (
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "10px 14px", borderRadius: 10, background: COLORS.brandTintSoft, border: `1px solid ${COLORS.brandTint}`, fontSize: 13, color: COLORS.ink0 }}>
+            <Target size={16} color={COLORS.brand} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>
+              {strong(`To reach ${SCORE_BAND_DISPLAY[gap.target]} (${gap.threshold}):`)}{" "}
+              {gap.steps.map((st) => `${CRITERION_GOALS.en[st.key] ?? st.label} (+${st.gain})`).join(", ")}
+              {gap.reaches ? "" : ", and more"}
+            </span>
+          </div>
+        )}
+        {bant.capped && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: COLORS.ink2 }}>
+            <Lock size={14} color={COLORS.ink3} />
+            Capped at {SCORE_THRESHOLDS.qualified - 1}: no letter may be under {BANT_LOCK_MIN}/25 to reach Qualified opportunity.
+          </div>
+        )}
+        {alerts.map((a, i) => (
+          <div key={i} style={{ display: "flex", alignItems: "flex-start", gap: 10, fontSize: 12.5, color: COLORS.ink1, lineHeight: 1.5 }}>
+            <AlertTriangle size={15} color={COLORS.warn} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>CRM alert: {a}</span>
+          </div>
+        ))}
+
+        <p style={{ margin: 0, fontSize: 11, lineHeight: 1.5, color: COLORS.ink3 }}>
+          Confirmed by the prospect = full points · Stated by the prospect, not validated = half · Assumed by us or unknown = 0 · No {SCORE_THRESHOLDS.qualified} while a letter is under {BANT_LOCK_MIN}/25. Competition, executive sponsor and threading are shown, not scored.
+        </p>
       </div>
     </Card>
   );

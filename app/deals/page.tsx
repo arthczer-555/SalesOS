@@ -7,6 +7,7 @@ import { useDeals, type DealsBoard } from "@/lib/hooks/use-deals";
 import { useLostDeals, type LostSort } from "@/lib/hooks/use-lost-deals";
 import { Zap, Search, RefreshCw, ArrowLeft } from "lucide-react";
 import { scoreBadge } from "@/lib/deal-scoring";
+import { SCORE_BAND_LABELS } from "@/lib/deals/bant";
 import { ActiveFiltersStrip, DealFiltersBar, applyDealFilters, describeActiveFilters, DEFAULT_DEAL_FILTERS, type DealFilters } from "./_components/deal-filters";
 import { DealListGrouped } from "./_components/deal-list-grouped";
 import { DealDetailPanel } from "./_components/deal-detail-panel";
@@ -20,15 +21,6 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useAutoCollapseSidebar } from "@/components/sidebar/sidebar-context";
 
 // ─── Deal Card (kanban) ────────────────────────────────────────────────────────
-
-// Texte des badges de score assombri pour le contraste (mêmes teintes et seuils
-// que scoreBadge()).
-const SCORE_TEXT: Record<string, string> = {
-  "High Priority": "#166534",
-  "On Track": "#854d0e",
-  Fragile: "#9a3412",
-  "At Risk": "#b91c1c",
-};
 
 const DealCard = memo(function DealCard({
   deal,
@@ -112,12 +104,12 @@ const DealCard = memo(function DealCard({
               fontWeight: 600,
               padding: "3px 8px",
               borderRadius: 99,
-              color: SCORE_TEXT[badge.label] ?? badge.color,
+              color: badge.text,
               background: badge.bg,
             }}
           >
             <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 700 }}>{deal.score!.total}</span>
-            {badge.label}
+            {SCORE_BAND_LABELS[badge.band]}
           </span>
         ) : (
           <span style={{ fontSize: 11, color: COLORS.ink3, fontStyle: "italic" }}>Unscored</span>

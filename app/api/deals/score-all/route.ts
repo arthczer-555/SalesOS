@@ -3,12 +3,11 @@ import { getAuthenticatedUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { scoreOneDeal, persistDealScore } from "@/lib/deal-scoring";
 import { fetchNurtureStageIds } from "@/lib/deals/stages";
+import { LAST_RUN_KEY } from "@/lib/deals/score-batch"; // même clé que le lot bimensuel (date en tête de /deals)
 
 export const dynamic = "force-dynamic";
 // Batch scoring can take a while — increase timeout to 5 minutes
 export const maxDuration = 300;
-
-const LAST_RUN_KEY = "deals_last_scoring_run";
 
 export async function GET() {
   const { data } = await db

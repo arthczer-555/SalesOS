@@ -43,7 +43,7 @@ import {
   type ConfirmationRow,
 } from "@/lib/slack/confirmations";
 import { dmRecipient, lookupSlackIdByEmail } from "@/lib/slack/lookup";
-import { persistDealScore, type ScoreOneDealResult } from "@/lib/deal-scoring";
+import { persistDealScore, SCORE_MODEL, type ScoreOneDealResult } from "@/lib/deal-scoring";
 import { SURE_REASON_LABELS, evaluateSureMatch, isTestRecording, type SureReason } from "./deal-match";
 
 const appUrl = () => process.env.NEXT_PUBLIC_APP_URL || process.env.URL || "";
@@ -313,7 +313,7 @@ async function applyMoveAndScore(args: {
   if (score !== null) {
     const res = await writeQualificationScore({ dealId: deal.id, score, via: args.via === "automatic" ? "claap_call" : "confirmation", actor: args.actor, analysisId: row.id, matchSure: true });
     scoreWritten = res.ok;
-    await recordScoreHistory({ dealId: deal.id, score, scoreModel: "v1", triggeredBy: args.via === "automatic" ? "claap_call" : "confirmation", analysisId: row.id, hubspotWritten: res.ok });
+    await recordScoreHistory({ dealId: deal.id, score, scoreModel: SCORE_MODEL, triggeredBy: args.via === "automatic" ? "claap_call" : "confirmation", analysisId: row.id, hubspotWritten: res.ok });
     if (!res.ok && (res.reason === "hubspot_error" || res.reason === "journal_unavailable")) console.error(`[card-flow] score ${deal.id} failed:`, res.detail);
     const line = scoreOutcomeLine(res, score, res.ok ? await getScoreWorkflowState() : "unknown");
     if (line) {

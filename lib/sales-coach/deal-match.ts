@@ -9,10 +9,16 @@
 //      si elle est ouverte                                        -> lead_manager
 //      sinon carte ouverte du contact dans le pipeline Prospection -> participant_email
 //   3. carte ouverte du contact dans le pipeline Sales            -> participant_email
+//   3b. carte Prospection dont la r1_date (saisie à la création de la carte
+//       depuis le 30/11) tombe sur le meeting et dont l'owner y assiste :
+//       à 90 min près et seule candidate                         -> r1_date
+//       même jour seulement (à confirmer)                         -> r1_date_day
+//   3c. meeting Claap précédent avec un des participants, rattaché à une carte
+//       encore ouverte (à confirmer)                              -> meeting_history
 //   4. à défaut, l'ancien résolveur (domaine, nom, IA), toujours "à confirmer"
 //
 // "Rapprochement sûr" (seul cas où le SalesOS déplace la carte ou écrit le
-// score sans demander) : méthode 1 à 3 ou choix manuel, une seule carte
+// score sans demander) : méthode 1 à 3b (r1_date) ou choix manuel, une seule carte
 // ouverte possible, compte pas déjà client, meeting de vente, prospect présent.
 // Une confirmation humaine (méthode `confirmed`) lève les conditions de
 // contexte, jamais la relecture de l'étape (faite par moveR1ToScoping).
@@ -21,6 +27,7 @@ import { db } from "@/lib/db";
 import { hubspotBatchAssociations, hubspotFetch, resolveDealFromParticipants } from "@/lib/hubspot";
 import { byRecent, isOpenSalesMotion, readDealsLite, type DealLite } from "@/lib/hubspot/cards";
 import {
+  PIPELINE_IDS,
   isCustomerSuccessPipelineId,
   isProspectionPipeline,
   isSalesPipeline,
@@ -32,6 +39,9 @@ export type MatchMethod =
   | "meeting_announcement"
   | "lead_manager"
   | "participant_email"
+  | "r1_date"
+  | "r1_date_day"
+  | "meeting_history"
   | "company_domain"
   | "deal_name"
   | "company_name"
@@ -40,13 +50,16 @@ export type MatchMethod =
   | "manual_link"
   | "confirmed";
 
-export const SURE_MATCH_METHODS: ReadonlySet<string> = new Set(["claap_link", "meeting_announcement", "lead_manager", "participant_email", "manual_link", "confirmed"]);
+export const SURE_MATCH_METHODS: ReadonlySet<string> = new Set(["claap_link", "meeting_announcement", "lead_manager", "participant_email", "r1_date", "manual_link", "confirmed"]);
 
 export const MATCH_METHOD_LABELS: Record<MatchMethod, string> = {
   claap_link: "Claap link",
   meeting_announcement: "meeting announced in #1y-new-meetings",
   lead_manager: "Lead Manager lead",
   participant_email: "participant email",
+  r1_date: "R1 date and owner on the card",
+  r1_date_day: "R1 date on the same day (to confirm)",
+  meeting_history: "previous meeting with this contact (to confirm)",
   company_domain: "company domain (to confirm)",
   deal_name: "deal name (to confirm)",
   company_name: "company name (to confirm)",
@@ -158,6 +171,112 @@ async function matchByAnnouncement(externalEmails: string[], meetingStartedAt: s
   return null;
 }
 
+/** Emails Coachello du meeting (même domaine que le recorder), recorder inclus. */
+function internalEmailsOf(participantEmails: string[], recorderEmail: string): string[] {
+  const recorderDomain = recorderEmail.split("@")[1]?.toLowerCase();
+  if (!recorderDomain) return [];
+  return [
+    ...new Set(
+      [...participantEmails, recorderEmail]
+        .map((e) => e?.toLowerCase().trim())
+        .filter((e): e is string => !!e && e.includes("@") && e.split("@")[1] === recorderDomain),
+    ),
+  ];
+}
+
+const R1_TIGHT_MS = 90 * 60_000;
+const R1_DAY_MS = 12 * 3_600_000;
+
+/**
+ * 3b. La carte Prospection porte la date et l'heure du R1 (r1_date, exigée à la
+ * création depuis le 30/11) et son owner assiste au meeting. Sûr seulement si
+ * une seule carte a son R1 à 90 min du meeting ; une carte du même jour sans
+ * heure qui colle reste à confirmer. Index de recherche HubSpot : quelques
+ * minutes de retard sur une carte toute neuve, sans gravité ici (la carte est
+ * créée à la prise de rendez-vous, bien avant le meeting).
+ */
+async function matchByR1Date(internalEmails: string[], meetingStartedAt: string | null, testReplay: boolean): Promise<CardMatch | null> {
+  const startedMs = meetingStartedAt ? Date.parse(meetingStartedAt) : Number.NaN;
+  if (!internalEmails.length || Number.isNaN(startedMs)) return null;
+  const { data } = await db.from("users").select("hubspot_owner_id").in("email", internalEmails).not("hubspot_owner_id", "is", null);
+  const ownerIds = [...new Set(((data ?? []) as { hubspot_owner_id: string | null }[]).map((u) => u.hubspot_owner_id).filter((x): x is string => !!x))];
+  if (!ownerIds.length) return null;
+  const res = await hubspotFetch<{ results?: { id: string; properties: Record<string, string | null> }[] }>("/crm/v3/objects/deals/search", "POST", {
+    filterGroups: [
+      {
+        filters: [
+          { propertyName: "pipeline", operator: "EQ", value: PIPELINE_IDS.prospection },
+          { propertyName: "hubspot_owner_id", operator: "IN", values: ownerIds },
+          { propertyName: "r1_date", operator: "BETWEEN", value: String(startedMs - R1_DAY_MS), highValue: String(startedMs + R1_DAY_MS) },
+        ],
+      },
+    ],
+    properties: ["r1_date"],
+    limit: 20,
+  });
+  const r1ById = new Map((res.results ?? []).map((d) => [String(d.id), Date.parse(d.properties.r1_date ?? "")]));
+  const open = (await readDealsLite([...r1ById.keys()])).filter(isOpenSalesMotion).filter(visibleFor(testReplay));
+  if (!open.length) return null;
+  const ranked = open
+    .map((d) => ({ deal: d, delta: Math.abs((r1ById.get(d.id) ?? Number.NaN) - startedMs) }))
+    .filter((c) => !Number.isNaN(c.delta))
+    .sort((a, b) => a.delta - b.delta);
+  if (!ranked.length) return null;
+  const tight = ranked.filter((c) => c.delta <= R1_TIGHT_MS);
+  const detail = { candidates: ranked.length, deltaMinutes: Math.round(ranked[0].delta / 60_000) };
+  if (tight.length === 1) return { dealId: tight[0].deal.id, method: "r1_date", detail };
+  // Plusieurs R1 à la même heure : la plus proche, à confirmer.
+  if (tight.length > 1) return { dealId: tight[0].deal.id, method: "r1_date_day", detail };
+  // R1 saisi sans heure (minuit à Paris) le jour du meeting, seule candidate : à
+  // confirmer. Une carte AVEC une heure qui ne colle pas n'est pas ce meeting
+  // (sinon un meeting partenaire l'après-midi accrocherait le R1 du matin).
+  const sameDayDateOnly = ranked.filter((c) => {
+    const r1 = r1ById.get(c.deal.id) ?? Number.NaN;
+    return parisClock(r1) === "00:00" && parisDay(r1) === parisDay(startedMs);
+  });
+  if (sameDayDateOnly.length === 1) return { dealId: sameDayDateOnly[0].deal.id, method: "r1_date_day", detail };
+  return null;
+}
+
+const parisClock = (ms: number) =>
+  new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms));
+const parisDay = (ms: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris" }).format(new Date(ms));
+
+/**
+ * 3c. Un meeting Claap précédent avec un des participants externes est déjà
+ * rattaché à une carte encore ouverte (cas typique : 2e meeting avec une
+ * personne qui n'est pas un contact associé à la carte dans HubSpot). Toujours
+ * à confirmer : le rattachement précédent a pu se faire par une supposition.
+ */
+async function matchByMeetingHistory(externalEmails: string[], recordingId: string, testReplay: boolean): Promise<CardMatch | null> {
+  if (!externalEmails.length) return null;
+  const since = new Date(Date.now() - 365 * 86_400_000).toISOString();
+  const found: { id: string; hubspot_deal_id: string; meeting_started_at: string | null }[] = [];
+  for (const email of externalEmails.slice(0, 5)) {
+    const { data, error } = await db
+      .from("sales_coach_analyses")
+      .select("id, hubspot_deal_id, meeting_started_at, claap_recording_id")
+      // JSON explicite : .contains() avec un tableau produit un littéral de tableau Postgres, refusé sur du jsonb.
+      .filter("participants", "cs", JSON.stringify([{ email }]))
+      .not("hubspot_deal_id", "is", null)
+      .neq("claap_recording_id", recordingId)
+      .gte("created_at", since)
+      .order("meeting_started_at", { ascending: false, nullsFirst: false })
+      .limit(10);
+    if (error) throw new Error(error.message);
+    found.push(...((data ?? []) as typeof found));
+  }
+  if (!found.length) return null;
+  const open = (await readDealsLite(found.map((f) => f.hubspot_deal_id))).filter(isOpenSalesMotion).filter(visibleFor(testReplay));
+  if (!open.length) return null;
+  const latest = found
+    .filter((f) => open.some((d) => d.id === f.hubspot_deal_id))
+    .sort((a, b) => (b.meeting_started_at ?? "").localeCompare(a.meeting_started_at ?? ""))[0];
+  if (!latest) return null;
+  const distinct = new Set(found.filter((f) => open.some((d) => d.id === f.hubspot_deal_id)).map((f) => f.hubspot_deal_id));
+  return { dealId: latest.hubspot_deal_id, method: "meeting_history", detail: { fromAnalysisId: latest.id, openCards: distinct.size } };
+}
+
 /**
  * Résout la carte d'un meeting et la méthode qui l'a trouvée. claapDealId :
  * deal lié dans Claap, déjà vérifié par l'appelant.
@@ -169,8 +288,10 @@ export async function resolveMeetingCard(args: {
   titleHint: string | null;
   meetingTitle: string | null;
   recordingId: string;
-  /** Début du meeting (Claap), pour reconnaître le meeting annoncé. */
+  /** Début du meeting (Claap), pour reconnaître le meeting annoncé et la r1_date. */
   meetingStartedAt?: string | null;
+  /** Sans l'ancien résolveur (domaine, nom, IA) : revérifications répétées, sans appel IA. */
+  exactOnly?: boolean;
 }): Promise<CardMatch> {
   if (args.claapDealId) return { dealId: args.claapDealId, method: "claap_link", detail: {} };
   const testReplay = isTestRecording(args.recordingId);
@@ -187,8 +308,21 @@ export async function resolveMeetingCard(args: {
   } catch (e) {
     console.warn("[deal-match] lead/contact stage failed:", e instanceof Error ? e.message : e);
   }
+  try {
+    const r = await matchByR1Date(internalEmailsOf(args.participantEmails, args.recorderEmail), args.meetingStartedAt ?? null, testReplay);
+    if (r) return r;
+  } catch (e) {
+    console.warn("[deal-match] r1_date stage failed:", e instanceof Error ? e.message : e);
+  }
+  try {
+    const h = await matchByMeetingHistory(external, args.recordingId, testReplay);
+    if (h) return h;
+  } catch (e) {
+    console.warn("[deal-match] meeting history stage failed:", e instanceof Error ? e.message : e);
+  }
   // Un rejeu de test ne passe jamais par l'ancien résolveur (il chercherait parmi les vrais deals).
   if (testReplay) return { dealId: null, method: null, detail: { testReplay: true } };
+  if (args.exactOnly) return { dealId: null, method: null, detail: { exactOnly: true } };
 
   let method: MatchMethod | null = null;
   const dealId = await resolveDealFromParticipants(args.participantEmails, args.recorderEmail, args.titleHint, args.meetingTitle, (m) => {

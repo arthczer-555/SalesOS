@@ -4,7 +4,7 @@ import { type DealScore } from "@/lib/deal-scoring";
 import { db } from "@/lib/db";
 import { stripHtml } from "@/lib/hubspot";
 import { getClaapRecording } from "@/lib/claap";
-import { computeThreading, sanitizeNextMove, type NextMove } from "@/lib/deals/kuna";
+import { computeThreading, sanitizeKuna, sanitizeNextMove, type KunaEntry, type NextMove } from "@/lib/deals/kuna";
 import { daysBetween, normalizeDeclaredReason, stageBeforeLoss, type LostFacts } from "@/lib/deals/loss-analysis";
 
 export const dynamic = "force-dynamic";
@@ -261,7 +261,7 @@ export async function GET(req: NextRequest) {
     let scoredAt: string | null = null;
     let qualification: Record<string, string | null> | null = null;
     let keyEvents: unknown[] = [];
-    let kuna: unknown[] | null = null;
+    let kuna: KunaEntry[] | null = null;
     let committee: unknown = null;
     let goLiveDate: string | null = null;
     let nextMove: NextMove | null = null;
@@ -294,7 +294,9 @@ export async function GET(req: NextRequest) {
         .eq("deal_id", id)
         .maybeSingle();
       if (kn) {
-        kuna = Array.isArray(kn.kuna) ? kn.kuna : null;
+        // Assaini à la lecture : un ancien KUNA (avant le score BANT) reçoit la
+        // base de ses hypothèses (prospect / internal) déduite de la source.
+        kuna = sanitizeKuna(kn.kuna);
         committee = kn.committee && typeof kn.committee === "object" ? kn.committee : null;
         goLiveDate = typeof kn.go_live_date === "string" ? kn.go_live_date : null;
       }

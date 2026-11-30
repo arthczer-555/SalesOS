@@ -462,6 +462,8 @@ Dans `lib/hubspot.ts` (résolveur), `app/api/webhooks/claap/route.ts`, `lib/sale
 
 ### 5.3 Score de qualification v2 "MEDIC / KUNA" (schéma 2.4)
 
+> **Décision du 30/11/2026 : le score BANT remplace ce v2 et le v1, en bascule directe (pas d'ombre).** Même principe (l'IA relève la preuve, le code calcule) mais barème simplifié en 4 lettres sur 25 : Budget (budget), Authority (Economic Buyer 10, champion 8, processus de validation 7), Need (urgence 10, population cible 10, contexte 5), Timeline (date de décision). Crédit K = 1, A dit par le prospect = 0,5, A déduit par nous = 0. Un seul verrou : pas de 80 si une lettre est sous 13/25. Hors score : concurrence, sponsor exécutif, threading. Code : [lib/deals/bant.ts](../lib/deals/bant.ts), détails dans le README (section Deals). Ce qui suit est conservé pour l'historique ; la réponse à la question 11 (ce que veut dire 80) est ce verrou, à valider avec Gaëlle avec la liste de [scripts/bant-backtest.mts](../scripts/bant-backtest.mts).
+
 `lib/deals/qualification-score.ts` (nouveau, pur), `lib/deal-scoring.ts`, `lib/deals/kuna.ts`, `lib/deals/kuna-method.ts`, `lib/deals/coach-brief.ts`, `app/deals/_components/deal-strategy-cards.tsx`.
 
 **Le modèle**

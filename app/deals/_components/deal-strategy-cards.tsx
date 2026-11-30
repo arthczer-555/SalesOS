@@ -33,38 +33,86 @@ function StatusDot({ status, danger }: { status: CommitteeStatus; danger?: boole
   return <span aria-hidden="true" style={{ ...base, background: "#fff", border: "2px dashed #dc2626" }} />;
 }
 
-// ─── Buying committee ──────────────────────────────────────────────────────
+// ─── Buying committee (+ threading) ────────────────────────────────────────
+// Le threading (contacts actifs sur 30 jours) vit dans la carte du committee :
+// une pastille "n/3 active contacts" en tête et la liste des actifs en pied.
 
-export function DealCommitteeCard({ committee }: { committee: DealCommittee }) {
-  const byRole = new Map(committee.members.map((m) => [m.role, m]));
+function ThreadingPill({ count }: { count: number }) {
+  const level = threadsLevel(count);
+  const tone = LEVEL_STYLE[level];
+  return (
+    <span
+      title={`Active = wrote an email or joined a meeting in the last 30 days. A deal needs ${TARGET_THREADS}, one of them close to the Economic Buyer.`}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        height: 22,
+        padding: "0 9px",
+        borderRadius: 999,
+        fontSize: 12,
+        fontWeight: 600,
+        whiteSpace: "nowrap",
+        background: level === "missing" ? COLORS.errBg : tone.tileBg,
+        color: level === "missing" ? "#b91c1c" : tone.text,
+      }}
+    >
+      {count}/{TARGET_THREADS} active contacts
+    </span>
+  );
+}
+
+export function DealCommitteeCard({ committee, threading }: { committee: DealCommittee | null; threading: DealThreading }) {
+  const byRole = new Map((committee?.members ?? []).map((m) => [m.role, m]));
+  const count = threading.active.length;
   return (
     <Card padding={20}>
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <BlockTitle title="Buying committee" subtitle="From HubSpot contacts, emails and Claap meetings" />
-        {COMMITTEE_ROLES.map((r) => {
-          const m = byRole.get(r.key);
-          const status = m?.status ?? "unknown";
-          const danger = r.key === "gatekeeper" && committee.championIsGatekeeper;
-          return (
-            <div key={r.key} style={{ display: "flex", gap: 12, alignItems: "flex-start", paddingTop: 12, borderTop: `1px solid ${COLORS.line}` }}>
-              <StatusDot status={status} danger={danger} />
-              <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-                <span style={{ fontSize: 11, color: COLORS.ink3 }}>{r.label}</span>
-                <span style={{ fontSize: 13, fontWeight: 600, color: m?.name ? COLORS.ink0 : COLORS.ink3 }}>
-                  {m?.name ?? "Not identified"}
-                </span>
-                <span style={{ fontSize: 12, color: COLORS.ink2 }}>
-                  {[m?.title, danger ? "also the champion" : committeeStatusLabel(status, !!m?.name)].filter(Boolean).join(" · ")}
-                </span>
+        <BlockTitle title="Buying committee" subtitle="From HubSpot contacts, emails and Claap meetings" right={<ThreadingPill count={count} />} />
+        {committee ? (
+          COMMITTEE_ROLES.map((r) => {
+            const m = byRole.get(r.key);
+            const status = m?.status ?? "unknown";
+            const danger = r.key === "gatekeeper" && committee.championIsGatekeeper;
+            return (
+              <div key={r.key} style={{ display: "flex", gap: 12, alignItems: "flex-start", paddingTop: 12, borderTop: `1px solid ${COLORS.line}` }}>
+                <StatusDot status={status} danger={danger} />
+                <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+                  <span style={{ fontSize: 11, color: COLORS.ink3 }}>{r.label}</span>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: m?.name ? COLORS.ink0 : COLORS.ink3 }}>
+                    {m?.name ?? "Not identified"}
+                  </span>
+                  <span style={{ fontSize: 12, color: COLORS.ink2 }}>
+                    {[m?.title, danger ? "also the champion" : committeeStatusLabel(status, !!m?.name)].filter(Boolean).join(" · ")}
+                  </span>
+                </div>
               </div>
-            </div>
-          );
-        })}
-        {committee.championIsGatekeeper && (
+            );
+          })
+        ) : (
+          <p style={{ margin: 0, fontSize: 13, color: COLORS.ink2 }}>Rescore this deal to map the buying committee.</p>
+        )}
+        {committee?.championIsGatekeeper && (
           <p style={{ margin: "2px 0 0", padding: "9px 11px", borderRadius: 8, background: COLORS.errBg, fontSize: 12, lineHeight: 1.5, color: "#991b1b" }}>
             The champion also controls access to the Economic Buyer. Test them: can they set up a call with the EB?
           </p>
         )}
+        <div style={{ paddingTop: 12, borderTop: `1px solid ${COLORS.line}`, display: "flex", flexDirection: "column", gap: 6 }}>
+          <span style={{ fontSize: 11, color: COLORS.ink3 }}>Active in the last {threading.windowDays} days (not scored)</span>
+          {count > 0 ? (
+            threading.active.slice(0, 6).map((a) => (
+              <div key={a.email} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 12.5 }}>
+                <span style={{ fontWeight: 600, color: COLORS.ink0, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={a.email}>
+                  {a.name || a.email}
+                </span>
+                <span style={{ color: COLORS.ink2, flexShrink: 0 }}>
+                  {a.via === "meeting" ? "meeting" : "email"} {timeAgo(a.lastInboundAt).toLowerCase()}
+                </span>
+              </div>
+            ))
+          ) : (
+            <span style={{ fontSize: 12.5, color: COLORS.ink2 }}>No reply from the prospect logged in the last {threading.windowDays} days.</span>
+          )}
+        </div>
       </div>
     </Card>
   );
@@ -75,61 +123,6 @@ function committeeStatusLabel(status: CommitteeStatus, hasName: boolean): string
   // Nom avancé par l'IA mais rôle incertain.
   if (status === "unknown") return "not confirmed";
   return COMMITTEE_STATUS_LABEL[status];
-}
-
-// ─── Threading ─────────────────────────────────────────────────────────────
-
-export function DealThreadingCard({ threading }: { threading: DealThreading }) {
-  const needed = TARGET_THREADS;
-  const count = threading.active.length;
-  const level = threadsLevel(count);
-  return (
-    <Card padding={20}>
-      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <BlockTitle title="Threading" subtitle={`Active = wrote an email or joined a meeting in the last ${threading.windowDays} days`} />
-        <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-          <span style={{ fontSize: 36, fontWeight: 700, lineHeight: 1, color: COLORS.ink0, fontVariantNumeric: "tabular-nums" }}>{count}</span>
-          <span style={{ fontSize: 13, color: COLORS.ink2 }}>
-            active contact{count > 1 ? "s" : ""} out of {needed} needed
-          </span>
-        </div>
-        <div style={{ display: "flex", gap: 6 }} aria-hidden="true">
-          {Array.from({ length: Math.max(needed, count) }).map((_, i) => (
-            <span
-              key={i}
-              style={{
-                flex: 1,
-                height: 8,
-                borderRadius: 4,
-                background: i < count ? LEVEL_STYLE[level].solid : "#f1f1f4",
-                outline: i < count ? "none" : "1px dashed #d4d4d8",
-                outlineOffset: -1,
-              }}
-            />
-          ))}
-        </div>
-        {count > 0 ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {threading.active.slice(0, 6).map((a) => (
-              <div key={a.email} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 13 }}>
-                <span style={{ fontWeight: 600, color: COLORS.ink0, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={a.email}>
-                  {a.name || a.email}
-                </span>
-                <span style={{ color: COLORS.ink2, flexShrink: 0 }}>
-                  {a.via === "meeting" ? "meeting" : "email"} {timeAgo(a.lastInboundAt).toLowerCase()}
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p style={{ margin: 0, fontSize: 13, color: COLORS.ink2 }}>No reply from the prospect logged in the last {threading.windowDays} days.</p>
-        )}
-        <p style={{ margin: 0, fontSize: 11, lineHeight: 1.5, color: COLORS.ink3 }}>
-          A deal needs {TARGET_THREADS} active contacts, one of them close to the Economic Buyer. {TARGET_THREADS - 1} is a medium thread.
-        </p>
-      </div>
-    </Card>
-  );
 }
 
 // ─── Retroplanning ─────────────────────────────────────────────────────────
@@ -195,9 +188,31 @@ export function DealRetroplanningCard({ goLiveDate }: { goLiveDate: string | nul
 
 const shortStage = (label: string) => label.replace(/\s*\(.*?\)\s*/g, " ").replace(/\s+/g, " ").trim();
 
-export function DealStageStepper({ stages, currentStageId }: { stages: Stage[]; currentStageId: string }) {
+export function DealStageStepper({ stages, currentStageId, compact = false }: { stages: Stage[]; currentStageId: string; compact?: boolean }) {
   const current = stages.findIndex((s) => s.id === currentStageId);
   if (current < 0) return null;
+  if (compact) {
+    // En-tête compact : segments seuls (noms au survol), étape courante en clair.
+    return (
+      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }} aria-label={`Stage ${current + 1} of ${stages.length}: ${stages[current].label}`}>
+        <div style={{ display: "flex", gap: 3, flexShrink: 0 }}>
+          {stages.map((s, i) => (
+            <span
+              key={s.id}
+              title={s.label}
+              style={{ width: 16, height: 5, borderRadius: 3, background: i < current ? COLORS.ink1 : i === current ? COLORS.brand : COLORS.line }}
+            />
+          ))}
+        </div>
+        <span style={{ fontSize: 12, fontWeight: 600, color: COLORS.brand, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={stages[current].label}>
+          {shortStage(stages[current].label)}
+        </span>
+        <span style={{ fontSize: 12, color: COLORS.ink3, flexShrink: 0 }}>
+          {current + 1}/{stages.length}
+        </span>
+      </div>
+    );
+  }
   return (
     <div style={{ display: "flex", gap: 6 }} aria-label={`Stage ${current + 1} of ${stages.length}: ${stages[current].label}`}>
       {stages.map((s, i) => {

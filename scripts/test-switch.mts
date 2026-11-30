@@ -306,12 +306,14 @@ async function cmdMeeting() {
         total: Math.round(score),
         components: [],
         reliability: 0,
+        // Score forcé : pas de lettres BANT (le KUNA vide n'écrase rien, cf. persistDealScore).
+        bant: { total: Math.round(score), band: scoreBand(Math.round(score)), capped: false, pillars: [] },
         reasoning: "TEST: call score simulated by scripts/test-switch.mts",
         next_action: "",
         next_move: null,
         qualification: {},
         key_events: [],
-        kuna: null,
+        kuna: [],
         committee: null,
         go_live_date: null,
       }

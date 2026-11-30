@@ -30,11 +30,18 @@ import { teamPotTools } from "./team-pot";
 import { improvementPlanTools } from "./improvement-plan";
 import { pipelineSyncTools } from "./pipeline-sync";
 import { meetingAnnouncementsTools } from "./meeting-announcements";
-import type { ToolContext, ToolHandler } from "./types";
+import { accountMeetingsTools } from "./account-meetings";
+import type { ToolContext, ToolHandler, ToolModule } from "./types";
+
+// Outils qui ÉCRIVENT quelque part (envoi, création, modification). Exclus des
+// agents (lib/agents/tools.ts : la livraison est faite par le moteur) et du
+// serveur MCP (lib/mcp/tools.ts : lecture seule). Tout futur outil d'écriture
+// ajouté à un module DOIT être déclaré ici, sinon il fuit dans ces surfaces.
+export const WRITE_TOOLS: ReadonlySet<string> = new Set(["send_slack_message"]);
 
 // Ordre stable : ne pas réordonner sans raison (chaque changement d'ordre
 // invalide le cache Anthropic de tous les utilisateurs).
-const MODULES = [
+export const MODULES: readonly ToolModule[] = [
   loadGuideTools,
   hubspotTools,
   billingTools,
@@ -58,6 +65,7 @@ const MODULES = [
   teamPotTools,
   pipelineSyncTools,
   meetingAnnouncementsTools,
+  accountMeetingsTools,
 ];
 
 // Modules réservés aux Agents : leurs handlers sont exécutables (les agents

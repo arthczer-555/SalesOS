@@ -12,7 +12,7 @@ import {
   extractTitleSearchHint,
   fetchClaapMeetingContext,
 } from "@/lib/claap";
-import { sendManualDealAlert } from "@/lib/sales-coach/admin-alert";
+import { scheduleNoDealCheck } from "@/lib/sales-coach/no-deal";
 import {
   confirmInternalMeeting,
   needsInternalCheck,
@@ -338,17 +338,17 @@ export async function POST(req: NextRequest) {
       .eq("email", recorderEmail)
       .maybeSingle();
 
-    // Court-circuit : meeting externe sans deal HubSpot résolu (4 étapes du
-    // resolver KO). On crée la ligne en `awaiting_manual_deal` sans lancer
-    // l'analyse, et on notifie Slack pour que l'utilisateur associe le deal
-    // manuellement depuis l'UI. Le bouton "Oui" de la fiche déclenchera ensuite
-    // l'analyse exactement comme ce webhook le ferait.
+    // Court-circuit : meeting externe sans deal HubSpot résolu. On crée la
+    // ligne en `awaiting_manual_deal` sans lancer l'analyse, et AUCUN message
+    // ne part d'ici (décision du 30/11) : lib/sales-coach/no-deal.ts décide
+    // 30 min plus tard (HubSpot revérifié, rappel #1y déjà posté, juge sur le
+    // transcript : seul un meeting de vente prospect certain donne un DM aux
+    // commerciaux présents). La fiche Sales Coach permet toujours de lier une
+    // carte à la main, ce qui lance l'analyse comme ce webhook le ferait.
     if (!dealId) {
-      // Dédup de l'alerte Slack : Claap rejoue parfois `recording_added` pour
-      // un même `recording.id`. L'upsert ci-dessous est idempotent côté DB,
-      // mais sans ce check, l'alerte partirait à chaque retry. On regarde
-      // l'état avant upsert, et on n'envoie l'alerte que sur la PREMIÈRE
-      // transition vers awaiting_manual_deal.
+      // Claap rejoue parfois `recording_added` pour un même `recording.id` :
+      // la vérification n'est programmée qu'à la PREMIÈRE transition vers
+      // awaiting_manual_deal (et scheduleNoDealCheck ne réécrit jamais).
       const { data: existingRow } = await db
         .from("sales_coach_analyses")
         .select("status")
@@ -376,27 +376,14 @@ export async function POST(req: NextRequest) {
       }
 
       if (alreadyAwaiting) {
-        console.log(
-          `[claap-webhook] ${awaitingRow.id} already awaiting_manual_deal — skipping duplicate Slack alert`,
-        );
-        return NextResponse.json({ ok: true, id: awaitingRow.id, awaiting: true, alertSkipped: true });
+        console.log(`[claap-webhook] ${awaitingRow.id} already awaiting_manual_deal — replay ignored`);
+        return NextResponse.json({ ok: true, id: awaitingRow.id, awaiting: true, replay: true });
       }
 
-      const alertRes = await sendManualDealAlert({
-        analysisId: awaitingRow.id,
-        claapRecordingId: rec.id,
-        meetingTitle: rec.title ?? null,
-        meetingStartedAt: rec.meeting?.startingAt ?? null,
-        recorderEmail,
-        participantEmails: externalParticipants.map((p) => p.email),
-      }).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
-      if (!alertRes.ok) {
-        console.warn(`[claap-webhook] manual-deal Slack alert failed for ${awaitingRow.id}:`, alertRes.error);
-      } else if ("destination" in alertRes && alertRes.destination) {
-        console.log(`[claap-webhook] manual-deal Slack alert sent to ${alertRes.destination} for ${awaitingRow.id}`);
-      }
+      const scheduled = await scheduleNoDealCheck(awaitingRow.id).catch(() => false);
+      console.log(`[claap-webhook] ${awaitingRow.id} has no card: ${scheduled ? "no-deal check scheduled in 30 min" : "no-deal check NOT scheduled (silent)"}`);
 
-      return NextResponse.json({ ok: true, id: awaitingRow.id, awaiting: true });
+      return NextResponse.json({ ok: true, id: awaitingRow.id, awaiting: true, noDealCheck: scheduled });
     }
 
     // Upsert — keyed on claap_recording_id for idempotency against Claap retries

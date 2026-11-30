@@ -11,6 +11,7 @@ import { daysBetween, isCurrentLossAnalysis, type LossAnalysis } from "@/lib/dea
 import type { DealDetails } from "../_helpers";
 import { fmt } from "../_helpers";
 import { DealEventsTimeline } from "./deal-timeline-card";
+import { COMPACT_BAR_STYLE, useCompactHeader } from "./use-compact-header";
 import {
   LossChainCard,
   LossClassificationCard,
@@ -23,12 +24,6 @@ import {
 // montre les faits HubSpot (étape de la perte, cycle, dernière réponse) et un
 // bouton "Analyze the loss". Le résultat est relu à chaque ouverture.
 
-const SCORE_TEXT: Record<string, string> = {
-  "High Priority": "#166534",
-  "On Track": "#854d0e",
-  Fragile: "#9a3412",
-  "At Risk": "#b91c1c",
-};
 const POLL_MS = 3000;
 const WATCHDOG_MS = 240_000;
 
@@ -72,6 +67,8 @@ export function DealLostPanel({
   const [taskError, setTaskError] = React.useState("");
 
   const dealId = details?.id ?? null;
+  // En-tête qui scrolle, barre collante de 44 px une fois passé (comme la fiche d'un deal ouvert).
+  const { scrollRef, headerRef, compact } = useCompactHeader(dealId, !loading && !!details);
   // Ref : le callback du parent change à chaque rendu et relancerait le polling.
   const onChangedRef = React.useRef(onChanged);
   React.useEffect(() => {
@@ -255,10 +252,28 @@ export function DealLostPanel({
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
+        position: "relative",
       }}
     >
-      {/* En-tête : faits HubSpot, aucun calcul IA */}
-      <div style={{ padding: "16px 20px 16px", background: COLORS.bgCard, borderBottom: `1px solid ${COLORS.line}`, display: "flex", flexDirection: "column", gap: 16 }}>
+      {compact && (
+        <div style={COMPACT_BAR_STYLE}>
+          <CompanyAvatar name={companyName} size={24} rounded="md" />
+          <span style={{ fontSize: 14, fontWeight: 600, color: COLORS.ink0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
+            {details.dealname}
+          </span>
+          <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 600, padding: "2px 8px", borderRadius: 99, background: COLORS.errBg, color: "#b91c1c" }}>Closed lost</span>
+          <span style={{ fontSize: 12, color: COLORS.ink3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
+            {[fmt(details.amount), lostAt ? `lost ${fullDate(lostAt)}` : null].filter(Boolean).join(" · ")}
+          </span>
+          <div style={{ marginLeft: "auto", flexShrink: 0 }}>
+            <IconButton icon={X} aria-label="Close" onClick={onClose} variant="ghost" />
+          </div>
+        </div>
+      )}
+
+      <div ref={scrollRef} style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+      {/* En-tête : faits HubSpot, aucun calcul IA. Il scrolle avec le contenu. */}
+      <div ref={headerRef} style={{ padding: "16px 20px 16px", background: COLORS.bgCard, borderBottom: `1px solid ${COLORS.line}`, display: "flex", flexDirection: "column", gap: 16 }}>
         <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
           <CompanyAvatar name={companyName} size={48} rounded="md" />
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -347,7 +362,7 @@ export function DealLostPanel({
         {badge && details.score && (
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12, color: COLORS.ink2 }}>
             <span>Last score</span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11, fontWeight: 600, padding: "3px 8px", borderRadius: 99, background: badge.bg, color: SCORE_TEXT[badge.label] ?? badge.color }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11, fontWeight: 600, padding: "3px 8px", borderRadius: 99, background: badge.bg, color: badge.text }}>
               <span style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{details.score.total}</span>
               {badge.label}
             </span>
@@ -361,8 +376,7 @@ export function DealLostPanel({
         )}
       </div>
 
-      <div style={{ flex: 1, overflowY: "auto", padding: "18px 20px" }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0, padding: "18px 20px" }}>
           {error && (
             <div style={{ color: COLORS.err, fontSize: 12, padding: "10px 12px", background: COLORS.errBg, borderRadius: 8, lineHeight: 1.45 }}>
               {error}

@@ -8,7 +8,6 @@ import {
   extractTitleSearchHint,
 } from "@/lib/claap";
 import { fetchDealContext, resolveDealFromParticipants } from "@/lib/hubspot";
-import { sendManualDealAlert } from "@/lib/sales-coach/admin-alert";
 import { canEditAnalysis } from "@/lib/sales-coach/access";
 import { SLACK_DELIVERY_RESET } from "@/lib/sales-coach/trigger-analysis";
 
@@ -96,29 +95,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     await db.from("sales_coach_analyses").update(update).eq("id", id);
     console.log(`[reanalyze/${id}] no deal resolvable — switched to awaiting_manual_deal`);
 
-    // Symétrie avec le webhook Claap : on notifie Slack pour que le recorder
-    // (ou Arthur en mode test) sache qu'une résolution manuelle est en attente.
-    const alertParticipants = participants.length > 0
-      ? participants.map((p) => p.email)
-      : Array.isArray(row.participants)
-        ? (row.participants as { email?: string }[])
-            .map((p) => p.email)
-            .filter((e): e is string => !!e)
-        : [];
-    const alertRes = await sendManualDealAlert({
-      analysisId: id,
-      claapRecordingId: row.claap_recording_id ?? null,
-      meetingTitle: row.meeting_title ?? null,
-      meetingStartedAt: row.meeting_started_at ?? rec.meeting?.startingAt ?? null,
-      recorderEmail: row.recorder_email ?? null,
-      participantEmails: alertParticipants,
-    }).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
-    if (!alertRes.ok) {
-      console.warn(`[reanalyze/${id}] manual-deal Slack alert failed:`, alertRes.error);
-    } else if ("destination" in alertRes && alertRes.destination) {
-      console.log(`[reanalyze/${id}] manual-deal Slack alert sent to ${alertRes.destination}`);
-    }
-
+    // Pas de DM (décision du 30/11) : la personne qui a cliqué est dans la
+    // fiche, qui affiche le choix de la carte. Les alertes "pas de carte" ne
+    // partent que du circuit du webhook (lib/sales-coach/no-deal.ts).
     return NextResponse.json({ ok: true, awaiting_manual_deal: true });
   }
 

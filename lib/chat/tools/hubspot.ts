@@ -8,6 +8,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { dealNameSearchFilters } from "@/lib/hubspot";
 import { isLostStage, isWonDealById, pipelineKeyOf } from "@/lib/hubspot/pipeline-model";
+import { db } from "@/lib/db";
+import { scoreBand } from "@/lib/deals/bant";
 import type { ToolModule } from "./types";
 
 // ── Helper API ───────────────────────────────────────────────────────────────
@@ -247,15 +249,32 @@ const module_: ToolModule = {
       const note = truncated
         ? `⚠️ Résultats partiels : ${allResults.length} deals (limite atteinte).`
         : `✅ ${allResults.length} deals récupérés.`;
+      // Score de qualification BANT de CoachelloHQ (deal_scores), même chiffre
+      // que la page Deals et que la propriété HubSpot score_medic_kuna une fois
+      // la carte synchronisée. Lecture par lots (URL PostgREST bornée).
+      const scoreById = new Map<string, number>();
+      let scoresError: string | null = null;
+      const ids = allResults.map((d) => d.id);
+      for (let i = 0; i < ids.length && !scoresError; i += 150) {
+        const { data, error } = await db.from("deal_scores").select("deal_id, score").in("deal_id", ids.slice(i, i + 150));
+        if (error) scoresError = error.message;
+        for (const row of (data ?? []) as { deal_id: string; score: { total?: number } | null }[]) {
+          if (typeof row.score?.total === "number") scoreById.set(row.deal_id, Math.round(row.score.total));
+        }
+      }
       const compact = (allResults as { id: string; properties: Record<string, string> }[]).map((d) => {
         const p = d.properties;
         const date = p.createdate ? p.createdate.slice(0, 10) : "";
         const close = p.closedate ? p.closedate.slice(0, 10) : "";
         const status = isWonDealById({ hs_is_closed_won: p.hs_is_closed_won, pipeline: p.pipeline }) ? "won" : isLostStage(p.dealstage) ? "lost" : "open";
         const pipe = pipelineKeyOf(p.pipeline) ?? p.pipeline ?? "";
-        return `${d.id}|${p.dealname ?? ""}|${pipe}|${p.dealstage ?? ""}|${p.amount ?? ""}€|${date}|${close}|${status}`;
+        const sc = scoreById.get(d.id);
+        return `${d.id}|${p.dealname ?? ""}|${pipe}|${p.dealstage ?? ""}|${p.amount ?? ""}€|${date}|${close}|${status}|${sc !== undefined ? `${sc} ${scoreBand(sc)}` : ""}`;
       }).join("\n");
-      return `${note}\nformat: id|nom|pipeline (prospection = leads, sales = deals, customerSuccess = clients)|stage|montant|createdate|closedate|statut\nPour obtenir les conversations d'un deal, utilise get_deal_activity avec son id.\n${compact}`;
+      const scoreNote = scoresError
+        ? `⚠️ Scores CoachelloHQ illisibles (${scoresError}) : la colonne score est vide par erreur, pas par absence de score.`
+        : "score = score de qualification BANT de CoachelloHQ /100 et sa bande (low < 40, medium 40-59, high 60-79, qualified 80+ = pipeline Sales) ; vide = deal jamais scoré. Détail par lettre : get_deal_qualification.";
+      return `${note}\nformat: id|nom|pipeline (prospection = leads, sales = deals, customerSuccess = clients)|stage|montant|createdate|closedate|statut|score\n${scoreNote}\nPour obtenir les conversations d'un deal, utilise get_deal_activity avec son id.\n${compact}`;
     },
 
     get_companies: async (input) => {

@@ -1,7 +1,7 @@
 "use client";
 
 import { Search, AlertCircle, CheckCircle2, Loader2, CircleDashed, CircleSlash, HelpCircle } from "lucide-react";
-import type { MeetingParticipant, SalesCoachListItem, SalesCoachStatus } from "@/lib/hooks/use-sales-coach";
+import type { MeetingParticipant, SalesCoachCompanyOption, SalesCoachListItem, SalesCoachStatus } from "@/lib/hooks/use-sales-coach";
 import { getMeetingKindLabel } from "@/lib/guides/sales-coach";
 import { companyFromEmail } from "@/lib/claap";
 import { COLORS, scoreToColor } from "@/lib/design/tokens";
@@ -46,6 +46,9 @@ interface Props {
   dateTo: string;
   onDateFromChange: (v: string) => void;
   onDateToChange: (v: string) => void;
+  companies: SalesCoachCompanyOption[];
+  companyFilter: string;
+  onCompanyFilterChange: (v: string) => void;
 }
 
 function StatusIcon({ status }: { status: SalesCoachStatus }) {
@@ -83,19 +86,24 @@ export default function AnalysisList({
   dateTo,
   onDateFromChange,
   onDateToChange,
+  companies,
+  companyFilter,
+  onCompanyFilterChange,
 }: Props) {
   const hasDateFilter = Boolean(dateFrom || dateTo);
   function clearDates() {
     onDateFromChange("");
     onDateToChange("");
   }
+  const activeCompany = companyFilter ? companies.find((c) => c.id === companyFilter) ?? null : null;
   const filtered = searchQuery
     ? analyses.filter((a) => {
         const q = searchQuery.toLowerCase();
         return (
           (a.meeting_title ?? "").toLowerCase().includes(q) ||
           (a.hubspot_deal_id ?? "").toLowerCase().includes(q) ||
-          (a.recorder_email ?? "").toLowerCase().includes(q)
+          (a.recorder_email ?? "").toLowerCase().includes(q) ||
+          (a.account?.name ?? "").toLowerCase().includes(q)
         );
       })
     : analyses;
@@ -161,6 +169,46 @@ export default function AnalysisList({
           ))}
         </div>
 
+        {/* Company filter : société de la carte, sinon celle du domaine des participants */}
+        <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8 }}>
+          <select
+            value={companyFilter}
+            onChange={(e) => onCompanyFilterChange(e.target.value)}
+            title="Show the meetings of one company"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontSize: 11.5,
+              fontWeight: companyFilter ? 600 : 400,
+              padding: "5px 8px",
+              borderRadius: 6,
+              border: `1px solid ${companyFilter ? COLORS.brand : COLORS.line}`,
+              background: companyFilter ? COLORS.brandTint : COLORS.bgSoft,
+              color: companyFilter ? COLORS.brand : COLORS.ink1,
+              outline: "none",
+              cursor: "pointer",
+            }}
+          >
+            <option value="">All companies ({companies.length})</option>
+            {/* Compte choisi absent de la facette (lien ?company= vers un compte sans meeting visible) */}
+            {companyFilter && !activeCompany && <option value={companyFilter}>Company {companyFilter}</option>}
+            {companies.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.count})
+              </option>
+            ))}
+          </select>
+          {companyFilter && (
+            <button
+              onClick={() => onCompanyFilterChange("")}
+              style={{ fontSize: 11, padding: "4px 6px", color: COLORS.brand, background: "transparent", border: "none", cursor: "pointer" }}
+              title="Clear company filter"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+
         {/* Date range filter */}
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <input
@@ -219,16 +267,35 @@ export default function AnalysisList({
 
       {/* List */}
       <div className="flex-1 overflow-y-auto" style={{ padding: 8 }}>
+        {companyFilter && (
+          <div
+            style={{
+              margin: "0 0 8px",
+              padding: "6px 10px",
+              borderRadius: 8,
+              background: COLORS.brandTint,
+              color: COLORS.brand,
+              fontSize: 11,
+              fontWeight: 600,
+            }}
+          >
+            Filtered view · {activeCompany?.name ?? `Company ${companyFilter}`} · {filtered.length} meeting{filtered.length === 1 ? "" : "s"}
+          </div>
+        )}
         {filtered.length === 0 && (
           <div style={{ padding: "32px 16px", textAlign: "center", fontSize: 13, color: COLORS.ink3 }}>
-            No analysis yet. Debriefs will appear here after each Claap meeting.
+            {companyFilter || searchQuery || hasDateFilter
+              ? "No meeting matches these filters."
+              : "No analysis yet. Debriefs will appear here after each Claap meeting."}
           </div>
         )}
         {filtered.map((a) => {
           const active = a.id === selectedId;
           const score = typeof a.score_global === "number" ? a.score_global : null;
           const sc = scoreToColor(score, 10);
-          const primary = pickPrimaryParticipant(a.participants, a.primary_contact);
+          const participant = pickPrimaryParticipant(a.participants, a.primary_contact);
+          // Nom HubSpot du compte quand il est connu, plutôt que le domaine de l'email.
+          const primary = participant && a.account?.name ? { ...participant, company: a.account.name } : participant;
           const dateStr = formatDate(a.meeting_started_at ?? a.created_at);
           const kindLabel = getMeetingKindLabel(a.meeting_kind);
 

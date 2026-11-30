@@ -4,7 +4,8 @@
  * un module est donc disponible pour les agents sans rien toucher ici.
  *
  * Toujours inclus : load_guide (le cerveau de CoachelloAI, conventions HubSpot,
- * revenue, etc.). Toujours exclu : send_slack_message. L'agent ne poste
+ * revenue, etc.). Toujours exclus : les outils d'écriture (WRITE_TOOLS du
+ * registre, aujourd'hui send_slack_message). L'agent ne poste
  * jamais lui-même, c'est lib/agents/slack.ts qui livre le message final à la
  * destination configurée : un agent ne peut pas écrire ailleurs que là où son
  * owner l'a décidé.
@@ -33,16 +34,16 @@ import { teamPotTools } from "@/lib/chat/tools/team-pot";
 import { improvementPlanTools } from "@/lib/chat/tools/improvement-plan";
 import { pipelineSyncTools } from "@/lib/chat/tools/pipeline-sync";
 import { meetingAnnouncementsTools } from "@/lib/chat/tools/meeting-announcements";
+import { accountMeetingsTools } from "@/lib/chat/tools/account-meetings";
 import type { ToolModule } from "@/lib/chat/tools/types";
+import { WRITE_TOOLS } from "@/lib/chat/tools/registry";
 import type { AgentSourceKey } from "./sources";
 
-const BLOCKED_TOOLS = new Set(["send_slack_message"]);
-
 const MODULES_BY_SOURCE: Record<AgentSourceKey, ToolModule[]> = {
-  hubspot: [hubspotTools, salesActivityTools, lostDealsTools, dealQualificationTools, pipelineSyncTools, meetingAnnouncementsTools],
+  hubspot: [hubspotTools, salesActivityTools, lostDealsTools, dealQualificationTools, pipelineSyncTools, meetingAnnouncementsTools, accountMeetingsTools],
   clients: [clientsTools],
   revenue: [billingTools, revenueKpisTools, invoicesTools, revenuePlanTools, teamPotTools],
-  claap: [claapTools],
+  claap: [claapTools, accountMeetingsTools],
   slack: [slackTools, slackFeedsTools, meetingAnnouncementsTools],
   gmail: [gmailTools],
   drive: [driveTools],
@@ -65,7 +66,7 @@ export function toolsForSources(sources: AgentSourceKey[], opts: { noGmail?: boo
   const tools: Anthropic.Tool[] = [];
   for (const m of modules) {
     for (const def of m.defs) {
-      if (BLOCKED_TOOLS.has(def.name) || seen.has(def.name)) continue;
+      if (WRITE_TOOLS.has(def.name) || seen.has(def.name)) continue;
       seen.add(def.name);
       tools.push(def);
     }
