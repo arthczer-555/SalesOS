@@ -23,15 +23,25 @@ export type KunaStatus = "K" | "U" | "N" | "A";
 
 /**
  * Base d'une hypothèse (statut A) : "prospect" = dit par le prospect mais pas
- * validé (compte pour moitié dans le score BANT), "internal" = déduit par nous
- * (champ CRM, interprétation : ne compte pas). Absent pour K, U et N.
+ * validé (crédité selon `confidence` dans le score BANT), "internal" = déduit
+ * par nous (champ CRM, interprétation : ne compte pas). Absent pour K, U et N.
  */
 export type KunaBasis = "prospect" | "internal";
+
+/**
+ * Assurance d'un "A dit par le prospect" (décision du 30/11/2026) : l'IA la
+ * gradue selon le ton, la précision et qui parle, en pourcentage par pas de 10,
+ * borné à 20-80 (en dessous ce n'est pas vraiment dit, au-dessus c'est un K à
+ * faire confirmer). Absente (KUNA d'avant) = 50, l'ancien crédit fixe.
+ */
+export const KUNA_CONFIDENCE = { min: 20, max: 80, step: 10, fallback: 50 } as const;
 
 export interface KunaEntry {
   key: KunaKey;
   status: KunaStatus;
   basis?: KunaBasis;
+  /** Seulement pour un A basis "prospect" : pourcentage 20-80 (pas de 10). */
+  confidence?: number;
   evidence: string;
   source: string | null;
   action: string;
@@ -134,6 +144,16 @@ function basisOf(status: KunaStatus, rawBasis: unknown, source: string | null): 
   return !source || /^crm\b/i.test(source) ? "internal" : "prospect";
 }
 
+// Assurance d'un A dit par le prospect : nombre ou chaîne, fraction (0,7)
+// tolérée, arrondie au pas de 10 et bornée. Illisible = absente (repli 50).
+function confidenceOf(raw: unknown): number | undefined {
+  const n = typeof raw === "number" ? raw : typeof raw === "string" ? parseFloat(raw.replace("%", "").replace(",", ".")) : NaN;
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  const pct = n <= 1 ? n * 100 : n;
+  const { min, max, step } = KUNA_CONFIDENCE;
+  return Math.min(max, Math.max(min, Math.round(pct / step) * step));
+}
+
 // Sortie IA -> 10 entrées dans l'ordre canonique. null si l'IA n'a rien renvoyé
 // d'exploitable (ancien format, JSON tronqué) : l'UI affiche alors "Rescore".
 export function sanitizeKuna(raw: unknown): KunaEntry[] | null {
@@ -153,10 +173,12 @@ export function sanitizeKuna(raw: unknown): KunaEntry[] | null {
     const rawSource = str(item.source);
     const source = rawSource && rawSource.toLowerCase() !== "null" ? rawSource : null;
     const basis = basisOf(status, item.basis, source);
+    const confidence = basis === "prospect" ? confidenceOf(item.confidence) : undefined;
     return {
       key,
       status,
       ...(basis ? { basis } : {}),
+      ...(confidence !== undefined ? { confidence } : {}),
       evidence: str(item.evidence),
       source,
       action: str(item.action),
@@ -220,7 +242,8 @@ export function reconcileKunaWithCommittee(
   if (!kuna || !committee) return kuna;
   const eb = committee.members.find((m) => m.role === "economic_buyer");
   if (eb?.status === "talked") return kuna;
-  // Nommé mais jamais rencontré = dit par le prospect ; sinon simple déduction.
+  // Nommé mais jamais rencontré = dit par le prospect (sans assurance notée :
+  // repli à 50 %) ; sinon simple déduction.
   const basis: KunaBasis = eb?.status === "known" ? "prospect" : "internal";
   return kuna.map((e) => (e.key === "economic_buyer" && e.status === "K" ? { ...e, status: "A", basis } : e));
 }

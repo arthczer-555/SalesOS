@@ -11,6 +11,7 @@ import { COMMITTEE_METHOD_PROMPT, KUNA_METHOD_PROMPT } from "./kuna-method";
 import { bantPromptText, isBantComponents } from "./bant";
 import {
   COMMITTEE_ROLES,
+  KUNA_CONFIDENCE,
   KUNA_STATUS_LABELS,
   TARGET_THREADS,
   computeThreading,
@@ -277,7 +278,7 @@ export async function buildDealCoachBrief(
     kuna ? bantPromptText(kuna, bantNotes) : null,
     kuna
       ? `KUNA :\n${kuna
-          .map((k) => `- ${kunaLabel(k.key)} = ${k.status} (${KUNA_STATUS_LABELS[k.status]}${k.basis ? `, ${k.basis === "prospect" ? "dit par le prospect" : "déduit par nous"}` : ""}) : ${k.evidence || "aucun signal"}${k.source ? ` [${k.source}]` : ""}${k.action ? ` | Action : ${k.action}` : ""}`)
+          .map((k) => `- ${kunaLabel(k.key)} = ${k.status} (${KUNA_STATUS_LABELS[k.status]}${k.basis ? `, ${k.basis === "prospect" ? `dit par le prospect, assurance ${k.confidence ?? KUNA_CONFIDENCE.fallback} %` : "déduit par nous"}` : ""}) : ${k.evidence || "aucun signal"}${k.source ? ` [${k.source}]` : ""}${k.action ? ` | Action : ${k.action}` : ""}`)
           .join("\n")}`
       : "KUNA : pas encore généré (rescore nécessaire).",
     committee

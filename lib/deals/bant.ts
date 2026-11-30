@@ -2,15 +2,16 @@
 // 7 dimensions notées par l'IA).
 //
 // Principe : l'IA ne note plus. Elle classe la preuve de chaque critère KUNA
-// (confirmé par le prospect, dit mais pas validé, supposé par nous, inconnu) et
-// ce module additionne. 4 lettres sur 25, total sur 100, avec les seuils du
+// (confirmé par le prospect, dit mais pas validé, supposé par nous, inconnu),
+// gradue l'assurance d'un "dit mais pas validé" (20 à 80 %, décision du 30/11)
+// et ce module additionne. 4 lettres sur 25, total sur 100, avec les seuils du
 // workflow HubSpot [PIPE] 01 de Gaëlle : moins de 40 Opportunity low, 40-59
 // medium, 60-79 high, 80 et plus Qualified opportunity (pipeline Sales).
 //
 // Module PUR (ni réseau ni env) : importable côté client (fiche deal) comme
 // côté serveur (scoring, récap de call, outils CoachelloAI).
 
-import { KUNA_DIMENSIONS, type KunaEntry, type KunaKey } from "./kuna";
+import { KUNA_CONFIDENCE, KUNA_DIMENSIONS, type KunaEntry, type KunaKey } from "./kuna";
 
 // ─── Bandes (seuils du workflow [PIPE] 01, définis une seule fois) ─────────
 
@@ -104,13 +105,6 @@ export const BANT_UNSCORED_KEYS: KunaKey[] = KUNA_DIMENSIONS.map((d) => d.key).f
  */
 export type CriterionEvidence = "confirmed" | "stated" | "assumed" | "unknown";
 
-export const CRITERION_CREDIT: Record<CriterionEvidence, number> = {
-  confirmed: 1,
-  stated: 0.5,
-  assumed: 0,
-  unknown: 0,
-};
-
 export const CRITERION_EVIDENCE_LABELS: Record<CriterionEvidence, string> = {
   confirmed: "Confirmed",
   stated: "Stated",
@@ -123,6 +117,23 @@ export function criterionEvidence(entry: Pick<KunaEntry, "status" | "basis"> | n
   if (entry.status === "K") return "confirmed";
   if (entry.status === "A") return entry.basis === "prospect" ? "stated" : "assumed";
   return "unknown";
+}
+
+/**
+ * Crédit d'un critère en pourcentage de son poids : confirmé 100, dit par le
+ * prospect = son assurance (20 à 80 selon le ton, la précision et qui parle,
+ * 50 pour un KUNA d'avant), supposé par nous ou inconnu 0.
+ */
+export function criterionCredit(entry: Pick<KunaEntry, "status" | "basis" | "confidence"> | null | undefined): number {
+  const evidence = criterionEvidence(entry);
+  if (evidence === "confirmed") return 100;
+  if (evidence === "stated") return entry?.confidence ?? KUNA_CONFIDENCE.fallback;
+  return 0;
+}
+
+/** "Stated 70%" pour un dit par le prospect, sinon le libellé seul. */
+export function criterionEvidenceText(c: { evidence: CriterionEvidence; credit: number }): string {
+  return c.evidence === "stated" ? `${CRITERION_EVIDENCE_LABELS.stated} ${c.credit}%` : CRITERION_EVIDENCE_LABELS[c.evidence];
 }
 
 /** Ce qu'il faut obtenir pour qu'un critère devienne confirmé (ligne "To reach ..."). */
@@ -165,7 +176,9 @@ export interface BantCriterion {
   label: string;
   weight: number;
   evidence: CriterionEvidence;
-  /** Points exacts du critère (peut valoir x,5). */
+  /** Crédit en % du poids (criterionCredit). */
+  credit: number;
+  /** Points exacts du critère (peut être décimal : 70 % de 8 = 5,6). */
   points: number;
   entry: KunaEntry | null;
 }
@@ -196,8 +209,9 @@ export function computeBantScore(kuna: KunaEntry[]): BantScore {
   const pillars: BantPillar[] = BANT_PILLARS.map((p) => {
     const criteria: BantCriterion[] = p.criteria.map((c) => {
       const entry = byKey.get(c.key) ?? null;
-      const evidence = criterionEvidence(entry);
-      return { key: c.key, label: labelOf(c.key), weight: c.weight, evidence, points: c.weight * CRITERION_CREDIT[evidence], entry };
+      const credit = criterionCredit(entry);
+      // poids x % / 100 : 10 x 30 / 100 = 3 pile (10 x 0.3 donne 3.0000000000000004).
+      return { key: c.key, label: labelOf(c.key), weight: c.weight, evidence: criterionEvidence(entry), credit, points: (c.weight * credit) / 100, entry };
     });
     const earned = Math.round(criteria.reduce((s, c) => s + c.points, 0));
     return { key: p.key, letter: p.letter, label: p.label, earned, max: BANT_MAX, level: bantLevel(earned), criteria };
@@ -297,9 +311,11 @@ export function bantPromptText(kuna: KunaEntry[], notes: Partial<Record<string, 
     unknown: "inconnu",
   };
   const lines = [
-    `Score BANT (calculé en code depuis le KUNA, 25 pts par lettre) : ${s.total}/100, ${SCORE_BAND_DISPLAY[s.band]} (seuils : ${SCORE_THRESHOLDS.medium} medium, ${SCORE_THRESHOLDS.high} high, ${SCORE_THRESHOLDS.qualified} Qualified opportunity = pipeline Sales).`,
+    `Score BANT (calculé en code depuis le KUNA, 25 pts par lettre ; un critère dit par le prospect mais pas validé est crédité de ${KUNA_CONFIDENCE.min} à ${KUNA_CONFIDENCE.max} % selon son assurance) : ${s.total}/100, ${SCORE_BAND_DISPLAY[s.band]} (seuils : ${SCORE_THRESHOLDS.medium} medium, ${SCORE_THRESHOLDS.high} high, ${SCORE_THRESHOLDS.qualified} Qualified opportunity = pipeline Sales).`,
     ...s.pillars.map((p) => {
-      const crit = p.criteria.map((c) => `${c.label} ${evidenceFr[c.evidence]} (${Number.isInteger(c.points) ? c.points : c.points.toFixed(1)}/${c.weight})`).join(", ");
+      const crit = p.criteria
+        .map((c) => `${c.label} ${evidenceFr[c.evidence]}${c.evidence === "stated" ? ` à ${c.credit} %` : ""} (${Number.isInteger(c.points) ? c.points : c.points.toFixed(1)}/${c.weight})`)
+        .join(", ");
       const note = notes[p.key]?.trim();
       return `- ${p.label} ${p.earned}/${p.max}${note ? ` : ${note}` : ""} [${crit}]`;
     }),

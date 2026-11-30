@@ -28,7 +28,7 @@ import { anthropicClient } from "@/lib/anthropic-client";
 import { withForcedTool } from "@/lib/models/compat";
 import {
   nextBandGap,
-  CRITERION_EVIDENCE_LABELS,
+  criterionEvidenceText,
   CRITERION_GOALS,
   SCORE_BAND_DISPLAY,
   SCORE_BAND_LABELS,
@@ -465,7 +465,7 @@ export function formatDealScoreBlock(score: RecapDealScore, lang: "fr" | "en"): 
   for (const p of bant.pillars) {
     // Repli sans note de l'IA : l'état de chaque critère, en clair.
     const note = clip(score.notes[p.key]?.trim() ?? "", 120)
-      || p.criteria.map((c) => `${c.label} ${CRITERION_EVIDENCE_LABELS[c.evidence].toLowerCase()}`).join(", ");
+      || p.criteria.map((c) => `${c.label} ${criterionEvidenceText(c).toLowerCase()}`).join(", ");
     lines.push(`${LEVEL_EMOJI[p.level]} *${p.label} ${p.earned}/${p.max}* · ${note}`);
   }
   const gap = nextBandGap(score.kuna);

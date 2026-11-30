@@ -372,7 +372,7 @@ export async function buildDealScoringRequest(dealId: string, claudeModel = DEFA
     slackBlock,
     previousKuna
       ? `\nKUNA précédent (à revérifier, pas à recopier) :\n${previousKuna
-          .map((e) => `- ${e.key} = ${e.status}${e.basis ? ` (${e.basis})` : ""}${e.source ? ` [${e.source}]` : ""}${e.evidence ? ` : ${e.evidence.slice(0, 200)}` : ""}`)
+          .map((e) => `- ${e.key} = ${e.status}${e.basis ? ` (${e.basis}${e.confidence ? `, confidence ${e.confidence}` : ""})` : ""}${e.source ? ` [${e.source}]` : ""}${e.evidence ? ` : ${e.evidence.slice(0, 200)}` : ""}`)
           .join("\n")}`
       : null,
   ].filter(Boolean).join("\n");
@@ -389,13 +389,14 @@ Croise TOUJOURS les champs CRM et les conversations. Si les conversations contre
 ${KUNA_METHOD_PROMPT}
 
 Pour chaque dimension :
-- evidence : ce qu'on sait réellement, 1-2 phrases factuelles (ou "Aucun signal." si rien)
+- evidence : ce qu'on sait réellement, 1-2 phrases factuelles (ou "Aucun signal." si rien). Pour un "A" basis "prospect", cite ou paraphrase les mots du prospect qui justifient la confidence (ex. "« on devrait avoir 20k, à confirmer avec la DAF », dit avec hésitation par la RRH").
 - source : type + date de l'échange qui le prouve, ex. "Call 02/10/2026", "Email 18/09/2026", "Claap 05/10/2026", "CRM" pour une hypothèse issue du CRM, null si aucune
 - basis : "prospect" ou "internal" pour un statut "A" (voir ci-dessus), null sinon
+- confidence : pour un "A" basis "prospect" seulement, 20 à 80 par pas de 10 (voir la grille ci-dessus), null sinon
 - action : UNE action concrète pour passer en "K" (20 mots max)
 
 === STABILITÉ ===
-Si un "KUNA précédent" est fourni : repars de lui, mais revérifie chaque critère contre les échanges. Garde un "K" seulement si l'échange cité le confirme toujours ; rétrograde-le si un échange plus récent le contredit ou si sa date de décision est passée sans nouvelle confirmation. Ne change pas un statut sans fait nouveau : la colonne de la carte ne doit bouger que sur un fait.
+Si un "KUNA précédent" est fourni : repars de lui, mais revérifie chaque critère contre les échanges. Garde un "K" seulement si l'échange cité le confirme toujours ; rétrograde-le si un échange plus récent le contredit ou si sa date de décision est passée sans nouvelle confirmation. Ne change pas un statut sans fait nouveau : la colonne de la carte ne doit bouger que sur un fait. De même, garde la confidence précédente d'un "A" basis "prospect" tant qu'aucun échange nouveau ne porte sur ce critère ; change-la seulement si le prospect en a reparlé (plus sûr, plus précis, plus hésitant) ou si une autre personne l'a corroboré ou contredit.
 
 === RÉSUMÉ PAR LETTRE (bant_notes) ===
 Une ligne par lettre BANT, 12 mots MAXIMUM (compte-les), style télégraphique, factuelle, sans note ni jugement de score, sans date ni source (elles sont dans le KUNA), dans la langue des échanges :
@@ -418,7 +419,7 @@ Rédige evidence, action, bant_notes et les noms dans la langue des échanges du
 - Réponds UNIQUEMENT en JSON valide :
 {
   "kuna": [
-    { "key": "budget", "status": "K|U|N|A", "basis": "prospect|internal|null", "evidence": "...", "source": "Call 02/10/2026 ou null", "action": "..." }
+    { "key": "budget", "status": "K|U|N|A", "basis": "prospect|internal|null", "confidence": "20-80 ou null", "evidence": "...", "source": "Call 02/10/2026 ou null", "action": "..." }
   ],
   "bant_notes": { "budget": "...", "authority": "...", "need": "...", "timeline": "..." },
   "reasoning": {

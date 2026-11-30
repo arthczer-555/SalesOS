@@ -7,8 +7,9 @@ import {
   BANT_LOCK_MIN,
   BANT_UNSCORED_KEYS,
   computeBantScore,
+  criterionCredit,
   criterionEvidence,
-  CRITERION_EVIDENCE_LABELS,
+  criterionEvidenceText,
   CRITERION_GOALS,
   isBantComponents,
   nextBandGap,
@@ -17,7 +18,7 @@ import {
   type BantLevel,
   type CriterionEvidence,
 } from "@/lib/deals/bant";
-import { KUNA_DIMENSIONS, type DealThreading, type KunaEntry } from "@/lib/deals/kuna";
+import { KUNA_CONFIDENCE, KUNA_DIMENSIONS, type DealThreading, type KunaEntry } from "@/lib/deals/kuna";
 import { COLORS } from "@/lib/design/tokens";
 import { Card } from "@/components/ui/card";
 import type { DealEvent } from "../_helpers";
@@ -177,20 +178,23 @@ const EVIDENCE_TONE: Record<CriterionEvidence, { fg: string; bg: string }> = {
   unknown: { fg: "#52525b", bg: "#f1f1f4" },
 };
 
-function EvidenceChip({ evidence }: { evidence: CriterionEvidence }) {
+function EvidenceChip({ evidence, credit }: { evidence: CriterionEvidence; credit: number }) {
   const tone = EVIDENCE_TONE[evidence];
   return (
-    <span style={{ justifySelf: "start", padding: "2px 8px", borderRadius: 999, fontSize: 11.5, fontWeight: 600, background: tone.bg, color: tone.fg, whiteSpace: "nowrap" }}>
-      {CRITERION_EVIDENCE_LABELS[evidence]}
+    <span
+      title={evidence === "stated" ? "Said by the prospect, not validated: credit set by how firmly and precisely they said it" : undefined}
+      style={{ justifySelf: "start", padding: "2px 8px", borderRadius: 999, fontSize: 11.5, fontWeight: 600, background: tone.bg, color: tone.fg, whiteSpace: "nowrap" }}
+    >
+      {criterionEvidenceText({ evidence, credit })}
     </span>
   );
 }
 
 const fmtPoints = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 
-const CRITERIA_GRID = "minmax(120px, 150px) 92px 52px minmax(0, 1.4fr) minmax(0, 1fr)";
+const CRITERIA_GRID = "minmax(120px, 150px) 104px 52px minmax(0, 1.4fr) minmax(0, 1fr)";
 
-function CriteriaTable({ rows }: { rows: { key: string; label: string; evidence: CriterionEvidence; points: string | null; entry: KunaEntry | null }[] }) {
+function CriteriaTable({ rows }: { rows: { key: string; label: string; evidence: CriterionEvidence; credit: number; points: string | null; entry: KunaEntry | null }[] }) {
   const th: React.CSSProperties = { fontSize: 11, fontWeight: 600, color: COLORS.ink3, textTransform: "uppercase", letterSpacing: "0.04em" };
   return (
     <div style={{ border: `1px solid ${COLORS.line}`, borderRadius: 10, overflowX: "auto" }}>
@@ -205,7 +209,7 @@ function CriteriaTable({ rows }: { rows: { key: string; label: string; evidence:
         {rows.map((r) => (
           <div key={r.key} style={{ display: "grid", gridTemplateColumns: CRITERIA_GRID, gap: 12, padding: "10px 14px", borderTop: `1px solid ${COLORS.line}`, fontSize: 12.5, alignItems: "start" }}>
             <span style={{ fontWeight: 600, color: COLORS.ink0 }}>{r.label}</span>
-            <EvidenceChip evidence={r.evidence} />
+            <EvidenceChip evidence={r.evidence} credit={r.credit} />
             <span style={{ fontWeight: 600, color: COLORS.ink0, fontVariantNumeric: "tabular-nums" }}>{r.points ?? "-"}</span>
             <span style={{ color: COLORS.ink1, lineHeight: 1.45 }}>
               {r.entry?.evidence || "No signal."}
@@ -327,7 +331,7 @@ export function DealBantCard({
 
   const unscored = BANT_UNSCORED_KEYS.map((key) => {
     const entry = kuna.find((e) => e.key === key) ?? null;
-    return { key, label: kunaLabelOf(key), evidence: criterionEvidence(entry), points: null, entry };
+    return { key, label: kunaLabelOf(key), evidence: criterionEvidence(entry), credit: criterionCredit(entry), points: null, entry };
   });
 
   return (
@@ -364,7 +368,7 @@ export function DealBantCard({
           {bant.pillars.map((p) => {
             const tone = LEVEL_TONE[p.level];
             const expanded = isOpen(p.key);
-            const note = notes.get(p.key) || p.criteria.map((c) => `${c.label} ${CRITERION_EVIDENCE_LABELS[c.evidence].toLowerCase()}`).join(", ");
+            const note = notes.get(p.key) || p.criteria.map((c) => `${c.label} ${criterionEvidenceText(c).toLowerCase()}`).join(", ");
             return (
               <div key={p.key}>
                 <button
@@ -405,7 +409,7 @@ export function DealBantCard({
                 {expanded && (
                   <div style={{ margin: "4px 0 10px 54px" }}>
                     <CriteriaTable
-                      rows={p.criteria.map((c) => ({ key: c.key, label: c.label, evidence: c.evidence, points: `${fmtPoints(c.points)}/${c.weight}`, entry: c.entry }))}
+                      rows={p.criteria.map((c) => ({ key: c.key, label: c.label, evidence: c.evidence, credit: c.credit, points: `${fmtPoints(c.points)}/${c.weight}`, entry: c.entry }))}
                     />
                   </div>
                 )}
@@ -424,7 +428,7 @@ export function DealBantCard({
             <span style={{ fontWeight: 600, color: COLORS.ink0 }}>Not scored</span>
             {unscored.map((u) => (
               <span key={u.key} title={u.entry?.evidence || undefined}>
-                {u.label}: {CRITERION_EVIDENCE_LABELS[u.evidence].toLowerCase()}
+                {u.label}: {criterionEvidenceText(u).toLowerCase()}
               </span>
             ))}
           </div>
@@ -454,7 +458,7 @@ export function DealBantCard({
         ))}
 
         <p style={{ margin: 0, fontSize: 11, lineHeight: 1.5, color: COLORS.ink3 }}>
-          Confirmed by the prospect = full points · Stated by the prospect, not validated = half · Assumed by us or unknown = 0 · No {SCORE_THRESHOLDS.qualified} while a letter is under {BANT_LOCK_MIN}/25. Competition, executive sponsor and threading are shown, not scored.
+          Confirmed by the prospect = full points · Stated by the prospect, not validated = {KUNA_CONFIDENCE.min} to {KUNA_CONFIDENCE.max}% of the points, depending on how firmly and precisely they said it (tone, figures, who said it, confirmed by others) · Assumed by us or unknown = 0 · No {SCORE_THRESHOLDS.qualified} while a letter is under {BANT_LOCK_MIN}/25. Competition, executive sponsor and threading are shown, not scored.
         </p>
       </div>
     </Card>
