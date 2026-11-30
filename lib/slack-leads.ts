@@ -305,47 +305,75 @@ export async function fetchLeadMessagesPage(
   }>("/conversations.history", params);
 
   const rawMessages = (data.messages ?? []).filter((msg) => {
-    if (msg.subtype && msg.subtype !== "bot_message") return false;
-    if (msg.thread_ts && msg.thread_ts !== msg.ts) return false;
+    if (!isLeadPost(msg)) return false;
     if (oldestTs && msg.ts === oldestTs) return false;
     return true;
   });
 
   // Hydrate permalink + user info in parallel across the whole page.
-  const enriched = await Promise.all(
-    rawMessages.map(async (msg) => {
-      const rawText = msg.text ?? "";
-      const [permalink, user, text] = await Promise.all([
-        fetchPermalink(channelId, msg.ts),
-        msg.user ? fetchUserInfoCached(msg.user, userCache) : Promise.resolve(null),
-        resolveMentionsInText(rawText, userCache),
-      ]);
-
-      const files = (msg.files ?? [])
-        .filter((f) => f.id && f.url_private)
-        .map((f) => ({
-          id: f.id,
-          name: f.name ?? "",
-          mimetype: f.mimetype ?? "",
-          url_private: f.url_private ?? "",
-          thumb_url: pickThumb(f),
-        }));
-
-      return {
-        slack_ts: msg.ts,
-        slack_channel_id: channelId,
-        slack_permalink: permalink,
-        author_id: msg.user ?? null,
-        author_name: extractAuthorName(user),
-        text,
-        files,
-        posted_at: new Date(parseFloat(msg.ts) * 1000).toISOString(),
-      } satisfies SlackLeadMessage;
-    }),
-  );
+  const enriched = await Promise.all(rawMessages.map((msg) => enrichLeadMessage(channelId, msg, userCache)));
 
   return {
     messages: enriched,
     nextCursor: data.response_metadata?.next_cursor || null,
   };
+}
+
+/** Post de lead : message de premier niveau, d'une personne ou d'un formulaire (bot_message). */
+export function isLeadPost(msg: { subtype?: string; thread_ts?: string; ts: string }): boolean {
+  if (msg.subtype && msg.subtype !== "bot_message") return false;
+  if (msg.thread_ts && msg.thread_ts !== msg.ts) return false;
+  return true;
+}
+
+/** Ligne `leads` d'un message Slack : permalien, auteur, mentions lisibles, fichiers. */
+export async function enrichLeadMessage(
+  channelId: string,
+  msg: SlackMessage,
+  userCache: Map<string, SlackUser | null>,
+): Promise<SlackLeadMessage> {
+  const [permalink, user, text] = await Promise.all([
+    fetchPermalink(channelId, msg.ts),
+    msg.user ? fetchUserInfoCached(msg.user, userCache) : Promise.resolve(null),
+    resolveMentionsInText(msg.text ?? "", userCache),
+  ]);
+
+  const files = (msg.files ?? [])
+    .filter((f) => f.id && f.url_private)
+    .map((f) => ({
+      id: f.id,
+      name: f.name ?? "",
+      mimetype: f.mimetype ?? "",
+      url_private: f.url_private ?? "",
+      thumb_url: pickThumb(f),
+    }));
+
+  return {
+    slack_ts: msg.ts,
+    slack_channel_id: channelId,
+    slack_permalink: permalink,
+    author_id: msg.user ?? null,
+    author_name: extractAuthorName(user),
+    text,
+    files,
+    posted_at: new Date(parseFloat(msg.ts) * 1000).toISOString(),
+  };
+}
+
+/** Un message précis du canal (null s'il n'existe plus ou n'est pas un post de lead). */
+export async function fetchLeadMessage(
+  channelId: string,
+  ts: string,
+  userCache: Map<string, SlackUser | null> = new Map(),
+): Promise<SlackLeadMessage | null> {
+  const data = await slackGet<{ messages?: SlackMessage[] }>("/conversations.history", {
+    channel: channelId,
+    oldest: ts,
+    latest: ts,
+    inclusive: "true",
+    limit: "1",
+  });
+  const msg = (data.messages ?? []).find((m) => m.ts === ts);
+  if (!msg || !isLeadPost(msg)) return null;
+  return enrichLeadMessage(channelId, msg, userCache);
 }

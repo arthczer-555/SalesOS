@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { rematchHubspotForLead } from "@/lib/lead-analysis";
+import { syncProposalAfterWebDecision } from "@/lib/leads/slack-flow/web";
 import { resolveMentionsInText, type SlackUser } from "@/lib/slack-leads";
 import type {
   LeadDealScoreSummary,
@@ -46,7 +47,7 @@ const LEAD_SELECT = `
     hubspot_lead_owner_id, hubspot_lead_owner_name,
     deal_name, deal_stage, deal_stage_label, deal_pipeline_label, deal_amount, deal_close_date,
     deal_owner_id, deal_owner_name, deal_is_closed, deal_is_closed_won,
-    time_to_deal_seconds, time_to_close_seconds,
+    time_to_deal_seconds, time_to_close_seconds, offer_types,
     error_message, created_at, updated_at
   )
 `;
@@ -353,6 +354,13 @@ export async function POST(req: NextRequest) {
     .single();
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+  // Rejet depuis le Lead Manager : la proposition du bot dans le fil du lead est close.
+  if (status === "rejected") {
+    await syncProposalAfterWebDecision(id, { kind: "rejected", actorName: user.name ?? user.email ?? null }).catch((e) =>
+      console.warn("[leads] Slack proposal not updated:", e instanceof Error ? e.message : e),
+    );
+  }
 
   return NextResponse.json({ lead: data });
 }

@@ -130,6 +130,13 @@ export const CUTOVER_SETTINGS = {
     description:
       "Slack post for each Prospection card created by hand in HubSpot (webhook deal.creation): contact, company, R1 date, owner, Source, Sale type, created by, missing fields. test = posts go to Arthur's DM, on = #1y-new-meetings. TEST and DEMO cards always go to Arthur's DM.",
   },
+  lead_slack_validation: {
+    values: ["off", "test", "on"],
+    default: "off",
+    live: ["on"],
+    description:
+      "Lead validation in the #1a-new-incoming-leads thread: the bot replies to each real request (contact, company, Source, offer) and tags Quentin, who validates by tagging the owner (contact + call task assigned to them, same path as the Lead Manager). Email-only forms are skipped. test = proposals are mirrored to Arthur's DM and only TEST call tasks are created.",
+  },
 } as const;
 
 export type CutoverKey = keyof typeof CUTOVER_SETTINGS;

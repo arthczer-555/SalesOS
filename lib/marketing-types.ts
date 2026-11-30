@@ -373,6 +373,9 @@ export interface LeadAnalysis {
   created_at: string;
   updated_at: string;
   deal_score?: LeadDealScoreSummary | null;
+  /** Offre demandée selon l'analyse IA (valeurs de lib/leads/origin.ts OFFER_TYPES). */
+  offer_types?: string[] | null;
+  offer_types_quote?: string | null;
 }
 
 export interface LeadWithAnalysis extends Lead {

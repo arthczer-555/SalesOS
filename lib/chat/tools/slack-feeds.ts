@@ -44,7 +44,7 @@ const defs: Anthropic.Tool[] = [
   {
     name: "get_inbound_leads",
     description:
-      `Leads entrants d'une période, depuis #${LEADS_CHANNEL.name} (${LEADS_CHANNEL.id}) lu en direct, avec le statut de validation posé par l'équipe dans CoachelloHQ (Marketing > Leads). Comptes calculés en code : posts, validated (= leads QUALIFIÉS), rejected, awaiting_review (pas encore revus). Chaque lead : date, posté par un formulaire ou par qui, statut, nom, société, domaine email, origine ("how did you hear"), owner, deal HubSpot rattaché, tâche d'appel, extrait du message. Depuis le 30/11/2026, valider un lead crée le contact et une tâche d'appel HubSpot pour l'owner (has_call_task), PAS de carte : has_hubspot_deal ne devient vrai qu'une fois la carte créée à l'annonce du meeting (#1y-new-meetings) ou reliée. Un lead validé sans carte n'est donc pas une anomalie. Un lead en attente n'est JAMAIS un lead qualifié : liste-les à part (tu peux signaler ceux qui ressemblent à un test, du spam ou une simple discussion). À utiliser pour "combien de leads entrants / qualifiés cette semaine", "d'où viennent les leads".`,
+      `Leads entrants d'une période, depuis #${LEADS_CHANNEL.name} (${LEADS_CHANNEL.id}) lu en direct, avec le statut de validation posé par l'équipe dans CoachelloHQ (Marketing > Leads). Comptes calculés en code : posts, validated (= leads QUALIFIÉS), rejected, awaiting_review (pas encore revus). Chaque lead : date, posté par un formulaire ou par qui, statut, nom, société, domaine email, origine ("how did you hear"), owner, deal HubSpot rattaché, tâche d'appel, extrait du message. Depuis le 30/11/2026, valider un lead crée le contact et une tâche d'appel HubSpot pour l'owner (has_call_task), PAS de carte : has_hubspot_deal ne devient vrai qu'une fois la carte créée à l'annonce du meeting (#1y-new-meetings) ou reliée. Un lead validé sans carte n'est donc pas une anomalie. slack_proposal (si présent) : la proposition du bot dans le fil du lead, que Quentin valide en taguant l'owner (même création que le Lead Manager) : status proposed / awaiting_info = en attente de Quentin, validated (owner, decided_by, validated_in = slack ou coachellohq), rejected, failed (création HubSpot en échec), skipped (skip_reason : email_gate = formulaire avec un email seul, volontairement sans proposition ; not_a_lead ; already_handled). Un lead en attente n'est JAMAIS un lead qualifié : liste-les à part (tu peux signaler ceux qui ressemblent à un test, du spam ou une simple discussion). À utiliser pour "combien de leads entrants / qualifiés cette semaine", "d'où viennent les leads".`,
     input_schema: {
       type: "object" as const,
       properties: {
@@ -95,6 +95,32 @@ const LEAD_SELECT =
   "extracted_name, extracted_company, extracted_email, extracted_source, hubspot_deal_id, " +
   "deal_owner_name, contact_owner_name, hubspot_lead_owner_name)";
 
+type LeadProposalRow = {
+  slack_ts: string;
+  status: string;
+  skip_reason: string | null;
+  owner_user_id: string | null;
+  decided_by_slack_id: string | null;
+  decided_at: string | null;
+  error: string | null;
+};
+
+function proposalSummary(r: LeadProposalRow, people: Map<string, string>): Record<string, unknown> {
+  return {
+    status: r.status,
+    ...(r.skip_reason ? { skip_reason: r.skip_reason } : {}),
+    ...(r.owner_user_id && people.get(r.owner_user_id) ? { owner: people.get(r.owner_user_id) } : {}),
+    ...(r.status === "validated" || r.status === "rejected"
+      ? {
+          validated_in: r.decided_by_slack_id ? "slack" : "coachellohq",
+          ...(r.decided_by_slack_id && people.get(r.decided_by_slack_id) ? { decided_by: people.get(r.decided_by_slack_id) } : {}),
+          ...(r.decided_at ? { decided_at: parisDateTime(Date.parse(r.decided_at)) } : {}),
+        }
+      : {}),
+    ...(r.status === "failed" && r.error ? { error: r.error } : {}),
+  };
+}
+
 // Même filtre que la sync (lib/slack-leads.ts) : messages top-level, humains
 // ou bot_message. Sinon les statuts de la table ne correspondraient pas.
 function isLeadMessage(m: RawSlackMessage): boolean {
@@ -136,6 +162,31 @@ async function getInboundLeads(input: Record<string, unknown>): Promise<string> 
     if (!taskErr) for (const t of (tasks ?? []) as { slack_ts: string; hubspot_task_id: string | null }[]) if (t.hubspot_task_id) taskTs.add(t.slack_ts);
   }
 
+  // Proposition du bot dans le fil (validation par Quentin, table
+  // lead_slack_proposals) : lecture à part et tolérante, mode réel seulement.
+  const proposalByTs = new Map<string, LeadProposalRow>();
+  if (tsList.length > 0) {
+    const { data: props, error: propErr } = await db
+      .from("lead_slack_proposals")
+      .select("slack_ts, status, skip_reason, owner_user_id, decided_by_slack_id, decided_at, error")
+      .eq("mode", "live")
+      .in("slack_ts", tsList);
+    if (!propErr) for (const r of (props ?? []) as LeadProposalRow[]) proposalByTs.set(r.slack_ts, r);
+  }
+  const proposalPeople = new Map<string, string>();
+  if (proposalByTs.size > 0) {
+    const ids = [...proposalByTs.values()].map((r) => r.owner_user_id).filter((id): id is string => !!id);
+    const slackIds = [...proposalByTs.values()].map((r) => r.decided_by_slack_id).filter((id): id is string => !!id);
+    if (ids.length) {
+      const { data: owners } = await db.from("users").select("id, name").in("id", ids);
+      for (const u of (owners ?? []) as { id: string; name: string | null }[]) if (u.name) proposalPeople.set(u.id, u.name);
+    }
+    if (slackIds.length) {
+      const { data: deciders } = await db.from("users").select("slack_user_id, name").in("slack_user_id", slackIds);
+      for (const u of (deciders ?? []) as { slack_user_id: string; name: string | null }[]) if (u.name) proposalPeople.set(u.slack_user_id, u.name);
+    }
+  }
+
   const names = await resolveUserNames(posts.map((m) => m.user).filter((u): u is string => !!u));
 
   const counts = { posts: posts.length, validated: 0, rejected: 0, awaiting_review: 0, not_synced: 0 };
@@ -165,6 +216,7 @@ async function getInboundLeads(input: Record<string, unknown>): Promise<string> 
         : {}),
       ...(a ? { has_hubspot_deal: !!a.hubspot_deal_id } : {}),
       ...(m.ts && taskTs.has(m.ts) ? { has_call_task: true } : {}),
+      ...(m.ts && proposalByTs.has(m.ts) ? { slack_proposal: proposalSummary(proposalByTs.get(m.ts) as LeadProposalRow, proposalPeople) } : {}),
       excerpt: leadExcerpt(messageText(m)),
     };
   });

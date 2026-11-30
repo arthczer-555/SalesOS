@@ -35,7 +35,7 @@ async function slackPost(channel: string, text: string): Promise<void> {
 
 function formatDigest(orphans: OrphanRow[]): string {
   const lines: string[] = [
-    `:warning: *${orphans.length} orphan lead${orphans.length > 1 ? "s" : ""}* (validated more than 7 days ago, no associated HubSpot deal)`,
+    `:warning: *${orphans.length} orphan lead${orphans.length > 1 ? "s" : ""}* (validated more than 7 days ago, no HubSpot deal and no call task)`,
     ``,
   ];
   for (const o of orphans) {
@@ -83,7 +83,24 @@ export async function POST(req: NextRequest) {
   }
 
   const rows = (data ?? []) as unknown as OrphanRow[];
-  const orphans = rows.filter((r) => !r.analysis?.hubspot_deal_id);
+  const candidates = rows.filter((r) => !r.analysis?.hubspot_deal_id);
+
+  // Depuis le 30/11, valider un lead crée le contact et une tâche d'appel, pas
+  // de carte : un lead validé avec sa tâche (ou relié à une carte) n'est pas
+  // orphelin. Lecture à part et tolérante (migrations lead_call_task.sql et
+  // hubspot_pipeline_switch.sql) : en cas d'échec, l'ancien critère s'applique.
+  const handled = new Set<string>();
+  if (candidates.length > 0) {
+    const { data: facts, error: factsErr } = await db
+      .from("leads")
+      .select("id, hubspot_task_id, hubspot_deal_id")
+      .in("id", candidates.map((c) => c.id));
+    if (factsErr) console.warn("[orphan-alerts] task / card columns unreadable:", factsErr.message);
+    for (const f of (facts ?? []) as { id: string; hubspot_task_id: string | null; hubspot_deal_id: string | null }[]) {
+      if (f.hubspot_task_id || f.hubspot_deal_id) handled.add(f.id);
+    }
+  }
+  const orphans = candidates.filter((r) => !handled.has(r.id));
 
   if (orphans.length === 0) {
     return NextResponse.json({ alerted: 0 });

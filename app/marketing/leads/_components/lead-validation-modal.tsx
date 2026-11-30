@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Loader2, Check, X, Sparkles, FlaskConical, ExternalLink } from "lucide-react";
 import type { LeadWithAnalysis, LeadAnalysis } from "@/lib/marketing-types";
-import { DEAL_ORIGINS, DEFAULT_DEAL_ORIGIN, DEFAULT_SALE_TYPE, OFFER_TYPES, SALE_TYPES, isDealOrigin, originNeedsPartner, type SaleType } from "@/lib/leads/origin";
+import { DEAL_ORIGINS, DEFAULT_DEAL_ORIGIN, DEFAULT_SALE_TYPE, OFFER_TYPES, SALE_TYPES, isDealOrigin, isOfferType, originNeedsPartner, type SaleType } from "@/lib/leads/origin";
 
 const ACCENT = "#f01563";
 const GREEN = "#10b981";
@@ -142,6 +142,8 @@ function buildForm(analysis: LeadAnalysis | null, myUserId: string | null): Form
     contactEmail: analysis?.extracted_email ?? "",
     source: analysis?.extracted_source ?? "",
     dealName: analysis?.extracted_company ?? "",
+    // Offre lue par l'IA dans le message du lead : pré-cochée, modifiable.
+    offerTypes: (analysis?.offer_types ?? []).filter(isOfferType),
     dealAction: sureOpenDeal ? "link" : "create",
   };
 }

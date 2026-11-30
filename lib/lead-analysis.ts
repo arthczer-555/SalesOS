@@ -24,6 +24,7 @@ import {
   type LeadMatchStrategy,
 } from "@/lib/marketing-types";
 import { anthropicClient } from "@/lib/anthropic-client";
+import { OFFER_TYPES, isOfferType, type OfferType } from "@/lib/leads/origin";
 
 const ANALYZE_MODEL = "claude-haiku-4-5-20251001";
 const MAX_IMAGES_PER_LEAD = 3;
@@ -36,6 +37,9 @@ interface LeadExtraction {
   name: string | null;
   company: string | null;
   source: string | null;
+  /** Offre demandée (propriété HubSpot type_offre), vide si le message ne le dit pas. */
+  offer_types: OfferType[];
+  offer_types_quote: string | null;
   confidence: number;
   notes: string;
 }
@@ -140,7 +144,17 @@ prospect et CLASSIFIE-LA dans UNE des catégories suivantes (retourne EXACTEMENT
 - "Presse"          : article presse, blog tiers, journal, média (pas Coachello lui-même).
 - "Autre"           : tout le reste qui ne rentre dans aucune catégorie ci-dessus.
 
-Si aucune mention claire d'origine dans les images, retourne null (pas "Autre").`;
+La question peut aussi figurer dans le TEXTE (formulaire du site : champ "howDidYouHear") : même
+classification. Si aucune mention claire d'origine, retourne null (pas "Autre").
+
+Pour 'offer_types' : l'offre Coachello que le prospect demande, d'après SES mots.
+- "ai-roleplay"    : AI Roleplay, mises en situation / simulations avec une IA ou un avatar,
+                     entraînement aux conversations difficiles, coaching IA, plateforme IA.
+- "human-coaching" : coaching humain, coachs, séances avec un coach, accompagnement individuel.
+Les deux si le prospect demande un mix (ex. "coaching hybride IA + coachs"). Tableau vide si le
+message ne permet pas de le dire (ex. "plus d'infos", "une démo"). Un coach qui veut REJOINDRE le
+réseau Coachello ne demande aucune offre : tableau vide. 'offer_types_quote' : la phrase du
+prospect qui justifie le choix (copiée telle quelle, 200 caractères max), null si le tableau est vide.`;
 
 const EXTRACT_TOOL = {
   name: "extract_lead",
@@ -156,10 +170,16 @@ const EXTRACT_TOOL = {
         enum: [...LEAD_SOURCE_CATEGORIES, null],
         description: `Catégorie d'origine du lead. UNE des ${LEAD_SOURCE_CATEGORIES.length} valeurs autorisées (${LEAD_SOURCE_CATEGORIES.join(", ")}), ou null si aucune mention claire dans les images.`,
       },
+      offer_types: {
+        type: "array",
+        items: { type: "string", enum: OFFER_TYPES.map((o) => o.value) },
+        description: "Offre(s) demandée(s) par le prospect, tableau vide si le message ne le dit pas.",
+      },
+      offer_types_quote: { type: ["string", "null"], description: "Phrase du prospect qui justifie offer_types, null si vide." },
       confidence: { type: "number", description: "0..1, certitude globale" },
       notes: { type: "string", description: "Sources, hésitations, infos manquantes" },
     },
-    required: ["email", "name", "company", "source", "confidence", "notes"],
+    required: ["email", "name", "company", "source", "offer_types", "offer_types_quote", "confidence", "notes"],
   },
 };
 
@@ -211,6 +231,8 @@ async function extractLeadInfo(lead: Lead): Promise<{
     name: typeof input.name === "string" ? input.name.trim() || null : null,
     company: typeof input.company === "string" ? input.company.trim() || null : null,
     source: typeof input.source === "string" ? input.source.trim() || null : null,
+    offer_types: Array.isArray(input.offer_types) ? [...new Set(input.offer_types.filter(isOfferType))] : [],
+    offer_types_quote: typeof input.offer_types_quote === "string" ? stripEmDashes(input.offer_types_quote.trim()).slice(0, 300) || null : null,
     confidence: typeof input.confidence === "number" ? input.confidence : 0,
     notes: typeof input.notes === "string" ? stripEmDashes(input.notes) : "",
   };
@@ -742,6 +764,14 @@ export async function runLeadAnalysis(
       })
       .eq("id", analysisId);
 
+    // Offre demandée : écriture à part et tolérante (colonnes de la migration
+    // hubspot_pipeline_switch.sql), pour ne jamais faire échouer l'analyse.
+    const { error: offerErr } = await db
+      .from("lead_analyses")
+      .update({ offer_types: extraction.offer_types, offer_types_quote: extraction.offer_types_quote })
+      .eq("id", analysisId);
+    if (offerErr) console.warn(`[lead-analysis] offer types not saved for ${leadId}:`, offerErr.message);
+
     await db
       .from("leads")
       .update({ analysis_status: finalStatus, analyzed_at: nowIso })
@@ -797,6 +827,9 @@ export async function rematchHubspotForLead(leadId: string): Promise<LeadAnalysi
     name: prevRow.extracted_name,
     company: prevRow.extracted_company,
     source: prevRow.extracted_source,
+    // Rapprochement HubSpot seul : l'offre déjà extraite reste en base, intacte.
+    offer_types: [],
+    offer_types_quote: null,
     confidence: prevRow.extraction_confidence ?? 0,
     notes: prevRow.extraction_notes ?? "",
   };

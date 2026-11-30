@@ -22,6 +22,8 @@ import {
   type FinalizeResult,
 } from "@/lib/leads/finalize";
 import { isDealOrigin, isOfferType, originNeedsPartner, type OfferType, DEFAULT_SALE_TYPE, isSaleType } from "@/lib/leads/origin";
+import { loadLeadOwner } from "@/lib/leads/owner";
+import { syncProposalAfterWebDecision } from "@/lib/leads/slack-flow/web";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -512,29 +514,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   let ownerSlackUserId: string | null = null;
   let ownerEmail: string | null = null;
   if (requestedUserId) {
-    const { data: sales } = await db
-      .from("users")
-      .select("name, email, hubspot_owner_id, slack_display_name, slack_user_id")
-      .eq("id", requestedUserId)
-      .maybeSingle();
-    const salesRow = sales as {
-      name: string | null;
-      email: string | null;
-      hubspot_owner_id: string | null;
-      slack_display_name: string | null;
-      slack_user_id: string | null;
-    } | null;
-    if (!salesRow?.hubspot_owner_id) {
-      return NextResponse.json(
-        { error: "The selected sales rep has no hubspot_owner_id configured." },
-        { status: 400 },
-      );
-    }
-    ownerId = salesRow.hubspot_owner_id;
-    ownerSlackDisplayName = salesRow.slack_display_name?.trim() || null;
-    ownerName = salesRow.name?.trim() || null;
-    ownerSlackUserId = salesRow.slack_user_id?.trim() || null;
-    ownerEmail = salesRow.email?.trim() || null;
+    const found = await loadLeadOwner(requestedUserId);
+    if (!found.ok) return NextResponse.json({ error: found.error }, { status: 400 });
+    ownerId = found.owner.hubspotOwnerId;
+    ownerSlackDisplayName = found.owner.slackDisplayName;
+    ownerName = found.owner.name;
+    ownerSlackUserId = found.owner.slackUserId;
+    ownerEmail = found.owner.email;
   }
   if (!ownerId) {
     return NextResponse.json({ error: "HubSpot owner not found" }, { status: 400 });
@@ -656,6 +642,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     try {
       const result = await runner(finalizeInput);
       if (!result.ok) return NextResponse.json({ ok: false, error: result.error }, { status: result.status });
+      // Proposition du bot dans le fil du lead (validation Slack) : mise à jour, sans jamais faire échouer la validation.
+      if (!result.test) {
+        await syncProposalAfterWebDecision(leadId, { kind: "validated", actorName: user.name ?? user.email ?? null, ownerName: ownerName ?? null, ownerUserId: requestedUserId ?? null, taskId: result.taskId, contactId: result.contactId }).catch((e) =>
+          console.warn("[leads/finalize] Slack proposal not updated:", e instanceof Error ? e.message : e),
+        );
+      }
       return NextResponse.json({
         ok: true,
         kind: result.kind,

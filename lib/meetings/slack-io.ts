@@ -7,8 +7,11 @@ import type { AnnouncementRow } from "./types";
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** Ce dont les envois ont besoin (aussi utilisé par la validation des leads, lib/leads/slack-flow). */
+export type BotConversation = Pick<AnnouncementRow, "thread_channel" | "thread_ts" | "bot_message_ts">;
+
 /** Remplace le texte du message du bot (proposition ou issue). */
-export async function updateBotMessage(row: AnnouncementRow, text: string): Promise<string | null> {
+export async function updateBotMessage(row: BotConversation, text: string): Promise<string | null> {
   if (!row.bot_message_ts) return "no bot message to update";
   try {
     await updateMessage({ channel: row.thread_channel, ts: row.bot_message_ts, text });
@@ -19,7 +22,7 @@ export async function updateBotMessage(row: AnnouncementRow, text: string): Prom
 }
 
 /** Réponse courte dans le fil de la conversation. */
-export async function replyInThread(row: AnnouncementRow, text: string): Promise<string | null> {
+export async function replyInThread(row: BotConversation, text: string): Promise<string | null> {
   if (!row.thread_ts || row.thread_ts.startsWith("pending:")) return "no thread yet";
   try {
     await postMessage({ channel: row.thread_channel, thread_ts: row.thread_ts, text });

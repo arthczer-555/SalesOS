@@ -7,6 +7,7 @@ import { postMessage } from "@/lib/slack/api";
 import { findConfirmationByMessage, parseConfirmationAnswer } from "@/lib/slack/confirmations";
 import { loadCutoverState } from "@/lib/hubspot/cutover";
 import { ingestMeetingEvent, type MeetingSlackEvent } from "@/lib/meetings/ingest";
+import { ingestLeadEvent } from "@/lib/leads/slack-flow/ingest";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +22,9 @@ export const dynamic = "force-dynamic";
  *  - `message.channels` dans #1y-new-meetings, réactions ✅ / ❌ sur le bot,
  *    réponses dans le fil d'une annonce → flux "New meetings"
  *    (lib/meetings/ingest.ts, création des cartes depuis le 30/11).
+ *  - `message.groups` dans #1a-new-incoming-leads (canal privé), ❌ sur la
+ *    proposition du bot, réponses dans son fil → validation des leads dans le
+ *    fil (lib/leads/slack-flow/ingest.ts, Quentin tague l'owner).
  *
  * Contraintes Slack :
  *  - ACK 200 en moins de 3s sinon retry automatique.
@@ -69,10 +73,20 @@ export async function POST(req: NextRequest) {
   // message, event_id), un rejeu ne fait que relancer le traitement de fond.
   if (payload.type === "event_callback" && payload.event) {
     try {
-      const handled = await ingestMeetingEvent(payload.event_id, payload.event as MeetingSlackEvent, (id) => dispatchMeeting(req, id));
+      const handled = await ingestMeetingEvent(payload.event_id, payload.event as MeetingSlackEvent, (id) => dispatchBackground(req, "meeting-announcement-background", id));
       if (handled) return NextResponse.json({ ok: true });
     } catch (e) {
       console.error("[slack/events] meetings handler error:", e);
+    }
+  }
+
+  // ── Validation des leads dans le fil de #1a (même principe) ──────────────
+  if (payload.type === "event_callback" && payload.event) {
+    try {
+      const handled = await ingestLeadEvent(payload.event_id, payload.event as MeetingSlackEvent, (id) => dispatchBackground(req, "lead-proposal-background", id));
+      if (handled) return NextResponse.json({ ok: true });
+    } catch (e) {
+      console.error("[slack/events] lead proposals handler error:", e);
     }
   }
 
@@ -242,20 +256,30 @@ async function dispatchConfirmation(
   }
 }
 
-async function dispatchMeeting(req: NextRequest, id: string) {
+/**
+ * Traitement de fond d'une annonce #1y ou d'une proposition de lead #1a. En
+ * local, exécuté sur place ; sur Netlify, envoyé à la Background Function
+ * (délai court : Slack attend sa réponse en moins de 3 s).
+ */
+async function dispatchBackground(req: NextRequest, fn: "meeting-announcement-background" | "lead-proposal-background", id: string) {
   const isNetlifyEnv = !!(process.env.NETLIFY || process.env.URL || process.env.DEPLOY_URL);
   if (!isNetlifyEnv || process.env.NODE_ENV === "development") {
-    const { processAnnouncement } = await import("@/lib/meetings/process");
-    await processAnnouncement(id);
+    if (fn === "lead-proposal-background") {
+      const { processLeadProposal } = await import("@/lib/leads/slack-flow/process");
+      await processLeadProposal(id);
+    } else {
+      const { processAnnouncement } = await import("@/lib/meetings/process");
+      await processAnnouncement(id);
+    }
     return;
   }
   const internalSecret = process.env.INTERNAL_SECRET;
   if (!internalSecret) {
-    console.error("[slack/events] INTERNAL_SECRET manquant (annonce non traitée)");
+    console.error(`[slack/events] INTERNAL_SECRET manquant (${fn} non traité)`);
     return;
   }
   try {
-    await fetch(`${req.nextUrl.origin}/.netlify/functions/meeting-announcement-background`, {
+    await fetch(`${req.nextUrl.origin}/.netlify/functions/${fn}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-internal-secret": internalSecret },
       body: JSON.stringify({ id }),
@@ -263,7 +287,7 @@ async function dispatchMeeting(req: NextRequest, id: string) {
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    if (!msg.includes("aborted") && !msg.includes("timeout")) console.error("[slack/events] meeting dispatch failed:", msg);
+    if (!msg.includes("aborted") && !msg.includes("timeout")) console.error(`[slack/events] ${fn} dispatch failed:`, msg);
   }
 }
 
