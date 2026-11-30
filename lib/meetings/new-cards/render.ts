@@ -2,6 +2,7 @@
 // produit). Les six champs que la bonne pratique rend obligatoires, puis
 // "created by" ; un champ vide est signalé au créateur.
 
+import { isR1ScheduledStage } from "@/lib/hubspot/pipeline-model";
 import { hubspotDealUrl } from "@/lib/hubspot/urls";
 import { dealOriginLabel } from "@/lib/leads/origin";
 import { stripEmDashes } from "@/lib/no-em-dash";
@@ -13,13 +14,14 @@ export type MissingDealField = "contact" | "company" | "meeting date" | "owner" 
 /**
  * Champs vides à signaler. HubSpot ne sait pas rendre le contact ni la société
  * obligatoires à la création d'un deal : le message est le seul garde-fou. La
- * date du R1 n'est pas exigée pour une RFP (pas de R1 classique).
+ * date du R1 n'est exigée que pour une carte créée en R1 scheduled (règle de la
+ * propriété r1_date) : une carte créée dans une étape plus loin ne la réclame pas.
  */
 export function missingDealFields(deal: NewDeal): MissingDealField[] {
   const out: MissingDealField[] = [];
   if (!deal.contacts.length) out.push("contact");
   if (!deal.company) out.push("company");
-  if (!deal.r1Date && deal.saleType !== "rfp") out.push("meeting date");
+  if (!deal.r1Date && isR1ScheduledStage(deal.stage)) out.push("meeting date");
   if (!deal.ownerId) out.push("owner");
   if (!deal.origin) out.push("Source");
   if (!deal.saleType) out.push("Sale type");
@@ -68,7 +70,7 @@ export function renderDealPost(v: DealPostView): string {
     : ":warning: none";
   lines.push(`*Contact:* ${contact}`);
   lines.push(`*Company:* ${d.company ? d.company.name ?? "unnamed company" : ":warning: none"}`);
-  lines.push(`*Meeting date:* ${formatR1Date(d.r1Date) ?? (d.saleType === "rfp" ? "not set (RFP)" : ":warning: not set")}`);
+  lines.push(`*Meeting date:* ${formatR1Date(d.r1Date) ?? (isR1ScheduledStage(d.stage) ? ":warning: not set" : "not set")}`);
   lines.push(`*Owner:* ${v.ownerName ?? (d.ownerId ? "unknown owner" : ":warning: not set")}`);
   if (v.bookedByName && v.bookedByName !== v.creatorName) lines.push(`*Booked by:* ${v.bookedByName}`);
   lines.push(`*Source:* ${d.origin ? dealOriginLabel(d.origin) : ":warning: not set"}`);
