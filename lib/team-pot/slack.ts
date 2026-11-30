@@ -36,8 +36,8 @@ function nextStop(state: PotState, now: Date): string {
   const pace = potPace(state, now);
   const days = `${pace.daysLeft} day${pace.daysLeft === 1 ? "" : "s"} left`;
   return state.next
-    ? `Next stop: *${millions(state.next.level)}*, ${thousands(state.next.toGo)} to go · ${days}`
-    : `Every milestone reached · ${days}`;
+    ? `Next stop: *${millions(state.next.level)}*, ${thousands(state.next.toGo)} to go (${days})`
+    : `Every milestone reached (${days})`;
 }
 
 /** Palier(s) franchi(s) depuis la dernière annonce, regroupés en un message. */
@@ -74,7 +74,8 @@ export function renderMilestoneMessage(levels: PotMilestone[], state: PotState, 
     );
   }
   const accelNote = accel ? `Every €50k is now worth ${eur(POT_ACCEL_BONUS)}. ` : "";
-  lines.push(`${accelNote}Pot: *${eur(state.pot)}* · ${nextStop(state, now)}`);
+  if (accelNote) lines.push(accelNote.trim());
+  lines.push(`Pot: *${eur(state.pot)}*`, nextStop(state, now));
   const link = potLink();
   if (link) lines.push(link);
   return stripEmDashes(lines.join("\n"));

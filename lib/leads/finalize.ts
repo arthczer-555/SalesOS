@@ -170,7 +170,9 @@ export async function finalizeLeadAsTest(input: FinalizeInput): Promise<Finalize
     const lines = [
       ":test_tube: *TEST* (nothing was sent to the sales rep, the lead stays to validate)",
       `New R1 scheduled: ${dealUrl ? `<${dealUrl}|${created.dealName}>` : created.dealName}`,
-      `Owner (for real): ${input.owner.name ?? input.owner.hubspotOwnerId}, the test card is assigned to you · Source: ${dealOriginLabel(input.origin)}${input.offerTypes.length ? ` · Offer: ${offerLabels(input.offerTypes)}` : ""}`,
+      `*Owner (for real):* ${input.owner.name ?? input.owner.hubspotOwnerId}, the test card is assigned to you`,
+      `*Source:* ${dealOriginLabel(input.origin)}`,
+      input.offerTypes.length ? `*Offer:* ${offerLabels(input.offerTypes)}` : null,
       "Linked to the test contact salesos-test-a@example.com, not to the real lead.",
       input.slackPermalink ? `Original lead: ${input.slackPermalink}` : null,
     ].filter(Boolean);
@@ -427,7 +429,11 @@ export async function finalizeLeadProspection(input: FinalizeInput): Promise<Fin
     const slackId = await resolveOwnerSlackId(input.owner);
     const tag = slackId ? `<@${slackId}>` : `@${input.owner.slackDisplayName ?? input.owner.name ?? "owner"}`;
     const link = dealUrl ? `<${dealUrl}|${dealName}>` : dealName;
-    const text = `${tag} new R1 scheduled: ${link} · Source: ${dealOriginLabel(input.origin)}${input.offerTypes.length ? ` · Offer: ${offerLabels(input.offerTypes)}` : ""}`;
+    const text = [
+      `${tag} new R1 scheduled: ${link}`,
+      `*Source:* ${dealOriginLabel(input.origin)}`,
+      input.offerTypes.length ? `*Offer:* ${offerLabels(input.offerTypes)}` : null,
+    ].filter(Boolean).join("\n");
     const w = await slackThreadReply(input.slackChannelId, input.slackTs, text);
     if (w) warnings.push(w);
   } else {
@@ -480,9 +486,12 @@ function callTaskBody(input: FinalizeInput, test: boolean): string {
   return taskBodyHtml([
     test ? "TEST task created from the Lead Manager (Create as TEST). The real lead was not touched." : null,
     "New inbound lead validated in CoachelloHQ: call them.",
-    `Contact: ${displayName(input)} · ${input.contactEmail}`,
+    `Contact: ${displayName(input)}`,
+    `Email: ${input.contactEmail}`,
     `Company: ${input.companyName}`,
-    `Source: ${dealOriginLabel(input.origin)}${input.offerTypes.length ? ` · Offer: ${offerLabels(input.offerTypes)}` : ""}${input.saleType === "rfp" ? " · Sale type: RFP" : ""}`,
+    `Source: ${dealOriginLabel(input.origin)}`,
+    input.offerTypes.length ? `Offer: ${offerLabels(input.offerTypes)}` : null,
+    input.saleType === "rfp" ? "Sale type: RFP" : null,
     input.referringPartner ? `Referring partner: ${input.referringPartner}` : null,
     input.marketingChannel ? `How they heard about us: ${input.marketingChannel}` : null,
     excerpt ? `Lead message: ${excerpt.length > 600 ? `${excerpt.slice(0, 599)}…` : excerpt}` : null,
@@ -495,7 +504,12 @@ function callTaskBody(input: FinalizeInput, test: boolean): string {
 function callTaskSlackText(input: FinalizeInput, tag: string, contactId: string): string {
   const url = hubspotContactUrl(contactId);
   const contact = url ? `<${url}|${displayName(input)}>` : displayName(input);
-  return `${tag} new lead for you: call ${displayName(input)} (${input.companyName}). HubSpot: ${contact} · Source: ${dealOriginLabel(input.origin)}${input.offerTypes.length ? ` · Offer: ${offerLabels(input.offerTypes)}` : ""}`;
+  return [
+    `${tag} new lead for you: call ${displayName(input)} (${input.companyName}).`,
+    `*HubSpot contact:* ${contact}`,
+    `*Source:* ${dealOriginLabel(input.origin)}`,
+    input.offerTypes.length ? `*Offer:* ${offerLabels(input.offerTypes)}` : null,
+  ].filter(Boolean).join("\n");
 }
 
 interface PriorValidation {

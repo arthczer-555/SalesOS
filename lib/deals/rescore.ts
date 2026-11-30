@@ -5,10 +5,11 @@
 // En dev, ou si la table manque, la route appelle rescoreDeal directement.
 
 import { db } from "../db";
-import { scoreOneDeal, persistDealScore, DEFAULT_SCORE_MODEL, type ScoreOneDealResult } from "../deal-scoring";
+import { scoreOneDeal, DEFAULT_SCORE_MODEL, type ScoreOneDealResult } from "../deal-scoring";
+import { persistAndSyncDealScore, type HubspotScoreSync } from "./score-sync";
 
-/** Réponse du Rescore : le résultat du scoring, avec le score gardé si la carte est synchronisée avec HubSpot. */
-export type RescoreResult = ScoreOneDealResult & { scoreKept?: true; recomputedTotal?: number };
+/** Réponse du Rescore : le résultat du scoring, avec l'issue de l'écriture du score dans HubSpot. */
+export type RescoreResult = ScoreOneDealResult & { hubspot?: HubspotScoreSync | null };
 
 export type RescoreJobStatus = "running" | "done" | "error";
 
@@ -35,16 +36,11 @@ async function loadScoreModel(): Promise<string> {
   return DEFAULT_SCORE_MODEL;
 }
 
-/** Score le deal et persiste le résultat (trigger manuel). */
+/** Score le deal, persiste le résultat et l'écrit dans HubSpot (trigger manuel). */
 export async function rescoreDeal(dealId: string, userId: string | null): Promise<RescoreResult> {
   const result = await scoreOneDeal(dealId, userId, await loadScoreModel());
-  const { kept } = await persistDealScore(dealId, result, { trigger: "manual" });
-  // Carte synchronisée avec HubSpot : le score affiché reste celui de HubSpot,
-  // le recalcul n'a rafraîchi que le reste (cf. persistDealScore).
-  if (kept) {
-    return { ...result, total: kept.total, components: kept.components, reliability: kept.reliability, scoreKept: true, recomputedTotal: result.total };
-  }
-  return result;
+  const hubspot = await persistAndSyncDealScore(dealId, result, { trigger: "manual", actor: userId });
+  return { ...result, hubspot };
 }
 
 /**

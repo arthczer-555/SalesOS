@@ -437,8 +437,8 @@ async function testLine(text: string): Promise<void> {
 }
 
 function silentLine(row: Row, reason: string, judged?: JudgeResult | null): string {
-  const verdict = judged ? ` · AI: ${NO_DEAL_VERDICT_LABELS[judged.verdict]}${judged.certain ? "" : " (not certain)"}${judged.reasoning ? `, ${judged.reasoning}` : ""}` : "";
-  return `:test_tube: Test · Claap meeting with no card, I stay silent: "${row.meeting_title ?? "Untitled"}" with ${withWhom(row, judged?.company ?? null)}. Reason: ${NO_DEAL_REASON_LABELS[reason] ?? reason}${verdict}`;
+  const verdict = judged ? `\n*AI:* ${NO_DEAL_VERDICT_LABELS[judged.verdict]}${judged.certain ? "" : " (not certain)"}${judged.reasoning ? `, ${judged.reasoning}` : ""}` : "";
+  return `:test_tube: Test · Claap meeting with no card, I stay silent: "${row.meeting_title ?? "Untitled"}" with ${withWhom(row, judged?.company ?? null)}.\n*Reason:* ${NO_DEAL_REASON_LABELS[reason] ?? reason}${verdict}`;
 }
 
 // ── Traitements ─────────────────────────────────────────────────────────────

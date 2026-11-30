@@ -380,7 +380,12 @@ export async function moveR1ToScoping(input: MoveR1Input): Promise<GuardedResult
 export interface ScoreWriteInput {
   dealId: string;
   score: number;
-  via: "claap_call" | "confirmation" | "test_script";
+  /**
+   * claap_call / confirmation : après un call scoré (lib/sales-coach/card-flow.ts).
+   * rescore / score_batch : après un Rescore, "Score all" ou le lot bimensuel
+   * (lib/deals/score-sync.ts, décision d'Arthur du 30/11 : chaque rescoring écrit).
+   */
+  via: "claap_call" | "confirmation" | "test_script" | "rescore" | "score_batch";
   actor: string | null;
   analysisId?: string | null;
   /** Le meeting est-il sûrement (ou humainement) rattaché à cette carte ? Sinon : rien n'est écrit. */
@@ -410,6 +415,8 @@ export async function writeQualificationScore(input: ScoreWriteInput): Promise<G
   const settings = await loadSettings();
   if (isRefusal(settings)) return settings;
   const mode = input.via === "test_script" ? "test" : settings.values.hubspot_score_write;
+  // Éteint : pas de lecture HubSpot inutile (le lot bimensuel en ferait une par deal).
+  if (mode === "off") return refuse("setting_off", "mode = off");
 
   const deal = await readDealOrRefuse(input.dealId);
   if (isRefusal(deal)) return deal;

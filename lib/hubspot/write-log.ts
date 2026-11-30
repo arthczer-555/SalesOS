@@ -25,7 +25,7 @@ export type WriteAction =
   | "update_task"
   | "complete_task";
 
-export type WriteTrigger = "lead_validation" | "claap_call" | "confirmation" | "manual" | "test_script" | "meeting_announcement" | "hubspot_deal_created";
+export type WriteTrigger = "lead_validation" | "claap_call" | "confirmation" | "manual" | "test_script" | "meeting_announcement" | "hubspot_deal_created" | "rescore" | "score_batch";
 
 export interface OpenWriteInput {
   action: WriteAction;

@@ -1,6 +1,6 @@
 // La proposition du bot (calculée depuis l'analyse IA du lead et les
-// corrections du fil) et ses textes Slack. Produit en anglais, 3 à 5 lignes,
-// sans tiret long.
+// corrections du fil) et ses textes Slack. Produit en anglais, un champ par
+// ligne, sans tiret long.
 
 import { hubspotContactUrl, hubspotDealUrl } from "@/lib/hubspot/urls";
 import { DEFAULT_DEAL_ORIGIN, DEFAULT_SALE_TYPE, OFFER_TYPES, SALE_TYPES, dealOriginLabel, isOfferType, originNeedsPartner, type OfferType } from "@/lib/leads/origin";
@@ -82,14 +82,19 @@ export function renderProposal(p: LeadProposal, ctx: RenderContext, failure?: st
   const tag = ctx.mode === "live" && ctx.deciderSlackId ? `<@${ctx.deciderSlackId}> ` : "";
   lines.push(`${tag}:inbox_tray: *New lead: create the contact and a call task?*`);
 
-  const who = [p.contactName ? `*${p.contactName}*` : null, p.contactEmail ?? ":warning: no email", p.companyName ?? ":warning: no company"].filter(Boolean).join(" · ");
-  const known = p.hubspotContactId ? ` · in HubSpot${p.hubspotOwnerName ? ` (owner ${p.hubspotOwnerName})` : ""}` : "";
-  lines.push(`${who}${known}`);
+  // Un champ par ligne.
+  const known = p.hubspotContactId ? `in HubSpot${p.hubspotOwnerName ? ` (owner ${p.hubspotOwnerName})` : ""}` : null;
+  const contact = p.contactName ? `${p.contactName}${known ? `, already ${known}` : ""}` : known ? `Already ${known}` : null;
+  if (contact) lines.push(`*Contact:* ${contact}`);
+  lines.push(`*Email:* ${p.contactEmail ?? ":warning: missing"}`);
+  lines.push(`*Company:* ${p.companyName ?? ":warning: missing"}`);
 
   const channel = p.marketingChannel ? ` (${CHANNEL_LABELS[p.marketingChannel] ?? p.marketingChannel})` : "";
-  const partner = p.referringPartner ? ` · *Partner:* ${p.referringPartner}` : "";
   const sale = SALE_TYPES.find((s) => s.value === p.saleType)?.label ?? p.saleType;
-  lines.push(`*Source:* ${dealOriginLabel(p.origin)}${channel}${partner} · *Offer:* ${p.offerTypes.length ? offerLabel(p.offerTypes) : "not specified"} · *Sale type:* ${sale}`);
+  lines.push(`*Source:* ${dealOriginLabel(p.origin)}${channel}`);
+  if (p.referringPartner) lines.push(`*Partner:* ${p.referringPartner}`);
+  lines.push(`*Offer:* ${p.offerTypes.length ? offerLabel(p.offerTypes) : "not specified"}`);
+  lines.push(`*Sale type:* ${sale}`);
 
   if (p.openCard) {
     const url = hubspotDealUrl(p.openCard.id);
@@ -114,17 +119,22 @@ export function renderOutcome(p: LeadProposal | null, o: Outcome): string {
   switch (o.kind) {
     case "validated": {
       const url = o.contactId ? hubspotContactUrl(o.contactId) : null;
-      const link = url ? ` · <${url}|${o.test ? "TEST contact" : "HubSpot contact"}>` : "";
-      const due = o.due ? ` · due ${o.due}` : "";
-      if (o.test) return stripEmDashes(`:test_tube: ✅ *TEST call task created* by <@${o.actorSlackId}> for ${who} · would be assigned to ${o.ownerName} (assigned to you on the TEST contact)${due}${link}`);
-      if (o.reassigned) return stripEmDashes(`✅ *Call task reassigned* to ${o.ownerName} by <@${o.actorSlackId}> · ${who}${due}${link}`);
-      return stripEmDashes(`✅ *Contact + call task created* by <@${o.actorSlackId}> · ${who} · Owner: ${o.ownerName}${due}${link}`);
+      const details = [
+        o.due ? `*Due:* ${o.due}` : null,
+        url ? `<${url}|${o.test ? "TEST contact" : "HubSpot contact"}>` : null,
+      ];
+      const head = o.test
+        ? [`:test_tube: ✅ *TEST call task created* by <@${o.actorSlackId}> for ${who}`, `*Would be assigned to:* ${o.ownerName} (assigned to you on the TEST contact)`]
+        : o.reassigned
+          ? [`✅ *Call task reassigned* to ${o.ownerName} by <@${o.actorSlackId}>: ${who}`]
+          : [`✅ *Contact + call task created* by <@${o.actorSlackId}>: ${who}`, `*Owner:* ${o.ownerName}`];
+      return stripEmDashes([...head, ...details].filter(Boolean).join("\n"));
     }
     case "rejected":
-      return stripEmDashes(`❌ *Rejected* by <@${o.actorSlackId}> · ${who}. Tag an owner here to validate it after all.`);
+      return stripEmDashes(`❌ *Rejected* by <@${o.actorSlackId}>: ${who}. Tag an owner here to validate it after all.`);
     case "web_validated":
-      return stripEmDashes(`✅ *Validated in CoachelloHQ*${o.actorName ? ` by ${o.actorName}` : ""} · ${who}${o.ownerName ? ` · Owner: ${o.ownerName}` : ""}`);
+      return stripEmDashes(`✅ *Validated in CoachelloHQ*${o.actorName ? ` by ${o.actorName}` : ""}: ${who}${o.ownerName ? `\n*Owner:* ${o.ownerName}` : ""}`);
     case "web_rejected":
-      return stripEmDashes(`❌ *Rejected in CoachelloHQ*${o.actorName ? ` by ${o.actorName}` : ""} · ${who}`);
+      return stripEmDashes(`❌ *Rejected in CoachelloHQ*${o.actorName ? ` by ${o.actorName}` : ""}: ${who}`);
   }
 }

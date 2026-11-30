@@ -89,7 +89,7 @@ export function DealDetailPanel({
   // Pop-up "Discuss this deal" (CoachelloAI ciblé sur le deal, dossier complet).
   const [coachOpen, setCoachOpen] = React.useState(false);
   const [rescoring, setRescoring] = React.useState(false);
-  // Carte synchronisée avec HubSpot : le Rescore garde le score (il ne change qu'après un call).
+  // Issue du Rescore : score écrit dans HubSpot, ou pourquoi il ne l'a pas été (réglage, R1 scheduled...).
   const [rescoreNote, setRescoreNote] = React.useState<string | null>(null);
   const [localScore, setLocalScore] = React.useState<{
     score: DealScore;
@@ -281,10 +281,14 @@ export function DealDetailPanel({
         committee: result.committee ?? null,
         goLiveDate: result.go_live_date ?? null,
       });
+      // Valeur inchangée : rien à signaler, HubSpot porte déjà ce score.
+      const sync = result.hubspot;
       setRescoreNote(
-        result.scoreKept
-          ? `Score kept at ${result.total}: it is synced with HubSpot and only changes after a call. Recomputed now: ${result.recomputedTotal}. Qualification and next move are refreshed.`
-          : null,
+        !sync || sync.reason === "same_value"
+          ? null
+          : sync.written
+            ? `Score ${sync.score} written to HubSpot.`
+            : `Score ${sync.score} saved in CoachelloHQ, not written to HubSpot: ${sync.label ?? sync.reason}.`,
       );
     } catch (e) {
       if (isCurrent()) {

@@ -14,8 +14,8 @@
 //   2. score-deals-results-scheduled (toutes les 15 min) : s'il y a un lot en
 //      attente, réveille score-deals-results-background, qui lit les résultats
 //      quand le lot est terminé (processScoringBatch) et les persiste comme
-//      "Score all" (persistDealScore, trigger batch : une carte synchronisée
-//      garde son score).
+//      "Score all" (persistAndSyncDealScore, trigger batch : le score est
+//      rangé puis écrit dans HubSpot selon hubspot_score_write).
 //
 // L'état du lot vit dans guide_defaults (clé deals_scoring_batch) : un seul lot
 // à la fois, pas de migration.
@@ -32,10 +32,10 @@ import {
   buildDealScoringRequest,
   DEFAULT_SCORE_MODEL,
   parseDealScoringMessage,
-  persistDealScore,
   SCORE_MODEL,
   type DealScoringRequest,
 } from "@/lib/deal-scoring";
+import { persistAndSyncDealScore } from "@/lib/deals/score-sync";
 
 const STORE_KEY = "deals_scoring_batch";
 /** Date du dernier scoring de masse, affichée en tête de /deals. */
@@ -68,7 +68,8 @@ export interface ScoringBatchState {
     buildErrors: string[];
     slackUnavailable: number;
   };
-  summary?: { scored: number; kept: number; failed: number; errors: string[] } | null;
+  /** hubspotWritten : scores écrits dans HubSpot (refus attendus en mode test, valeur inchangée, R1 scheduled). */
+  summary?: { scored: number; hubspotWritten: number; failed: number; errors: string[] } | null;
 }
 
 export type SubmitResult =
@@ -80,7 +81,7 @@ export type ProcessResult =
   | { status: "none" }
   | { status: "busy"; batchId: string }
   | { status: "in_progress"; batchId: string; counts: { processing: number; succeeded: number; errored: number } }
-  | { status: "processed"; batchId: string; scored: number; kept: number; failed: number; errors: string[] };
+  | { status: "processed"; batchId: string; scored: number; hubspotWritten: number; failed: number; errors: string[] };
 
 export async function loadScoringBatch(): Promise<ScoringBatchState | null> {
   const { data, error } = await db.from("guide_defaults").select("content").eq("key", STORE_KEY).maybeSingle();
@@ -184,7 +185,7 @@ export async function submitScoringBatch(opts: { forceAll?: boolean; dealIds?: s
       // Lot jamais lu depuis des jours (résultats purgés, lecture en échec
       // répétée) : on le referme pour ne pas bloquer les runs suivants.
       console.error(`[score-batch] batch ${current.batchId} abandoned (submitted ${current.submittedAt}, never processed)`);
-      await saveScoringBatch({ ...current, status: "done", processedAt: new Date().toISOString(), summary: { scored: 0, kept: 0, failed: current.items.length, errors: ["abandoned: results never processed"] } });
+      await saveScoringBatch({ ...current, status: "done", processedAt: new Date().toISOString(), summary: { scored: 0, hubspotWritten: 0, failed: current.items.length, errors: ["abandoned: results never processed"] } });
     } else {
       const previous = await processScoringBatch();
       if (previous.status !== "processed") return { status: "previous_batch_pending", batchId: current.batchId };
@@ -267,7 +268,7 @@ export async function processScoringBatch(): Promise<ProcessResult> {
 
   const reliabilityOf = new Map(state.items.map((i) => [i.id, i.reliability]));
   let scored = 0;
-  let kept = 0;
+  let hubspotWritten = 0;
   let failed = 0;
   const errors: string[] = [];
   for await (const r of await client.messages.batches.results(state.batchId)) {
@@ -280,9 +281,9 @@ export async function processScoringBatch(): Promise<ProcessResult> {
       // Tarif Batch (-50 %) : feature à part pour que /admin/logs compte juste.
       logUsage(null, state.model, message.usage.input_tokens, message.usage.output_tokens, "deals_score_batch");
       const result = parseDealScoringMessage(message, reliabilityOf.get(dealId) ?? 0);
-      const res = await persistDealScore(dealId, result, { trigger: "batch" });
+      const sync = await persistAndSyncDealScore(dealId, result, { trigger: "batch", actor: "score_batch" });
       scored++;
-      if (res.kept) kept++;
+      if (sync?.written) hubspotWritten++;
     } catch (e) {
       failed++;
       if (errors.length < 10) errors.push(`${dealId}: ${e instanceof Error ? e.message : String(e)}`);
@@ -290,7 +291,7 @@ export async function processScoringBatch(): Promise<ProcessResult> {
   }
 
   const processedAt = new Date().toISOString();
-  const summary = { scored, kept, failed, errors };
+  const summary = { scored, hubspotWritten, failed, errors };
   await saveScoringBatch({ ...state, status: "done", processedAt, summary });
   if (scored > 0) {
     await db.from("guide_defaults").upsert({ key: LAST_RUN_KEY, content: processedAt }, { onConflict: "key" });

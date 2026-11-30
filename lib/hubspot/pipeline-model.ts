@@ -177,14 +177,15 @@ export interface EnrollmentInput {
 
 export type EnrollmentCheck =
   | { enrollable: true }
-  | { enrollable: false; reason: "not_prospection" | "r1_scheduled" | "closed" | "forced_move" | "rfp" | "missing_sale_type" | "missing_forced_move" | "unknown_stage" };
+  | { enrollable: false; reason: "not_prospection" | "r1_scheduled" | "closed" | "forced_move" | "rfp" | "unknown_stage" };
 
 /**
  * Le workflow [PIPE] 01 rangera-t-il cette carte à la prochaine écriture du
  * score ? Mêmes conditions que son enrôlement : pipeline Prospection, étape
- * Scoping ou Opportunity, forced_move faux, sale_type différent de rfp. Ses
- * filtres excluent aujourd'hui les cartes où ces deux champs sont VIDES
- * (question 2 du plan) : une carte qui ne les porte pas est signalée.
+ * Scoping ou Opportunity, forced_move différent de vrai, sale_type différent
+ * de rfp. Depuis le 26/11, ses deux filtres incluent les valeurs VIDES
+ * (includeObjectsWithNoValueSet, relu le 30/11) : une carte sans forced_move
+ * ni sale_type est enrôlée.
  */
 export function isEnrollableByScoreWorkflow(deal: EnrollmentInput): EnrollmentCheck {
   if (!isProspectionPipeline(deal.pipeline)) return { enrollable: false, reason: "not_prospection" };
@@ -194,9 +195,7 @@ export function isEnrollableByScoreWorkflow(deal: EnrollmentInput): EnrollmentCh
   if (role === "r1_scheduled") return { enrollable: false, reason: "r1_scheduled" };
   const forced = deal.forced_move;
   if (forced === true || forced === "true") return { enrollable: false, reason: "forced_move" };
-  if (forced === null || forced === undefined || forced === "") return { enrollable: false, reason: "missing_forced_move" };
   if (deal.sale_type === "rfp") return { enrollable: false, reason: "rfp" };
-  if (!deal.sale_type) return { enrollable: false, reason: "missing_sale_type" };
   return { enrollable: true };
 }
 
@@ -206,8 +205,6 @@ export const ENROLLMENT_REASON_LABELS: Record<Exclude<EnrollmentCheck, { enrolla
   closed: "the card is closed",
   forced_move: "forced move",
   rfp: "RFP",
-  missing_sale_type: "Sale type is empty: the workflow skips it unless its filter includes empty values",
-  missing_forced_move: "Forced move is empty: the workflow skips it unless its filter includes empty values",
   unknown_stage: "unknown stage",
 };
 

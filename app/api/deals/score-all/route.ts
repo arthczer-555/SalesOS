@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { scoreOneDeal, persistDealScore } from "@/lib/deal-scoring";
+import { scoreOneDeal } from "@/lib/deal-scoring";
+import { persistAndSyncDealScore } from "@/lib/deals/score-sync";
 import { fetchNurtureStageIds } from "@/lib/deals/stages";
 import { LAST_RUN_KEY } from "@/lib/deals/score-batch"; // même clé que le lot bimensuel (date en tête de /deals)
 
@@ -95,7 +96,7 @@ export async function POST(req: NextRequest) {
       const results = await Promise.allSettled(
         batch.map(async (dealId) => {
           const result = await scoreOneDeal(dealId, userId, undefined, true);
-          await persistDealScore(dealId, result, { trigger: "batch" });
+          await persistAndSyncDealScore(dealId, result, { trigger: "batch", actor: userId });
         })
       );
       for (const r of results) {

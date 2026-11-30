@@ -48,7 +48,7 @@ export const CUTOVER_SETTINGS = {
     values: ["off", "test", "on_new", "on"],
     default: "test",
     live: ["on_new", "on"],
-    description: "Write score_medic_kuna after a scored call. on_new = cards created after the cutover instant, or moved to Scoping by the SalesOS.",
+    description: "Write score_medic_kuna after every rescore (scored call, Rescore, Score all, mass scoring): HubSpot's [PIPE] 01 workflow then moves the card. test = TEST cards only. on = every open card. on_new = only cards created after the cutover instant, or moved to Scoping by the SalesOS.",
   },
   type_offre_write: {
     values: ["off", "test", "on"],

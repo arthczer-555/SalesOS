@@ -74,21 +74,25 @@ function testHeader(row: AnnouncementRow, posterName: string | null): string | n
 function noCardLines(p: Proposal): string[] {
   const c = p.contacts[0];
   const cta = p.missing.length ? `reply here with ${missingText(p.missing)} and I'll create it` : "react ✅ and I'll create it";
-  const who = c?.name ? `*${c.name}*${c.title ? `, ${c.title}` : ""}` : warn("contact not found");
+  const who = c?.name ? `${c.name}${c.title ? `, ${c.title}` : ""}` : warn("not found");
   const from = c?.emailSource ? SOURCE_LABELS[c.emailSource] : null;
-  const email = c?.email ? `${c.email}${from ? ` (${from})` : ""}` : warn("email missing");
+  const email = c?.email ? `${c.email}${from ? ` (${from})` : ""}` : warn("missing");
   const more = p.contacts.length > 1 ? ` (+${p.contacts.length - 1} more)` : "";
-  const company = p.company.name ? `*${p.company.name}*` : warn("company missing");
   const label = p.origin ? dealOriginLabel(p.origin) : null;
   const detail = p.sourceDetail && label && !p.sourceDetail.toLowerCase().includes(label.toLowerCase()) ? ` (${p.sourceDetail})` : "";
-  const source = label ? `${label}${detail}` : warn("missing");
-  const partner = p.referringPartner ? ` · Partner: ${p.referringPartner}` : "";
   const owner = p.owner?.name ? `${p.owner.name}${p.owner.source === "runner" ? " (runs the meeting)" : ""}` : warn("missing");
+  // Un champ par ligne (même mise en forme que l'annonce d'une carte créée à la main).
   const lines = [
     `:wave: No card in HubSpot yet for this meeting. ${CREATE_CARD_IN_HUBSPOT}, or ${cta}:`,
-    `${who} · ${email}${more} · ${company}`,
-    `Meeting date: ${formatMeetingDate(p.meetingDate, p.meetingTime) ?? warn("missing")} · Owner: ${owner} · Source: ${source}${partner} · Sale type: ${p.saleType === "rfp" ? "RFP" : "Direct"}`,
+    `*Contact:* ${who}${more}`,
+    `*Email:* ${email}`,
+    `*Company:* ${p.company.name ?? warn("missing")}`,
+    `*Meeting date:* ${formatMeetingDate(p.meetingDate, p.meetingTime) ?? warn("missing")}`,
+    `*Owner:* ${owner}`,
+    `*Source:* ${label ? `${label}${detail}` : warn("missing")}`,
   ];
+  if (p.referringPartner) lines.push(`*Partner:* ${p.referringPartner}`);
+  lines.push(`*Sale type:* ${p.saleType === "rfp" ? "RFP" : "Direct"}`);
   for (const w of [...p.uncertain, ...p.warnings].slice(0, 3)) lines.push(`:information_source: ${w}`);
   if (p.lookupFailed) lines.push(":information_source: I couldn't fully check HubSpot and the inbound leads: some details may be missing.");
   return lines;
@@ -149,8 +153,10 @@ export function renderOutcome(p: Proposal | null, o: Outcome): string {
     case "created":
       return stripEmDashes(
         [
-          `:white_check_mark: *${o.test ? "TEST card created" : "Card created"}* by <@${o.actor}>: ${link(hubspotDealUrl(o.dealId), o.dealName)} · R1 scheduled${o.ownerName ? ` · Owner: ${o.ownerName}` : ""}`,
-          `Meeting: ${summary}.`,
+          `:white_check_mark: *${o.test ? "TEST card created" : "Card created"}* by <@${o.actor}>: ${link(hubspotDealUrl(o.dealId), o.dealName)}`,
+          "*Stage:* R1 scheduled",
+          o.ownerName ? `*Owner:* ${o.ownerName}` : null,
+          `*Meeting:* ${summary}`,
           o.test ? ":test_tube: Test card, assigned to you." : null,
         ]
           .filter(Boolean)

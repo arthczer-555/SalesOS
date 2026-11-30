@@ -586,29 +586,21 @@ export type DealScoreTrigger = "call" | "manual" | "batch";
  * (key_events, kuna, committee, go_live_date) sont écrites à part, en
  * best-effort : tant que leur migration n'est pas appliquée, le scoring continue.
  *
- * Bascule HubSpot du 30/11 (plan, 5.3) : une carte dont le score a été écrit
- * dans HubSpot (deal_scores.hubspot_score renseigné) ne change de score qu'après
- * un call. Un Rescore ou "Score all" rafraîchit le reste (raisonnement, KUNA,
- * next move) mais garde le score, sinon CoachelloHQ et HubSpot afficheraient
- * deux chiffres. Le score recalculé est gardé dans deal_score_history.
- * Retourne le score conservé dans ce cas, null sinon.
+ * Décision d'Arthur du 30/11 : chaque rescoring remplace le score, carte
+ * synchronisée ou non, et l'écrit dans HubSpot. Cette fonction ne touche pas
+ * HubSpot : le Rescore, "Score all" et le lot passent par
+ * persistAndSyncDealScore (lib/deals/score-sync.ts), le call par
+ * lib/sales-coach/card-flow.ts. `trigger` est gardé pour les appelants.
  */
 export async function persistDealScore(
   dealId: string,
   result: ScoreOneDealResult,
-  opts: { trigger?: DealScoreTrigger } = {},
-): Promise<{ kept: DealScore | null }> {
-  let kept: DealScore | null = null;
-  if (opts.trigger === "manual" || opts.trigger === "batch") {
-    // Colonne absente (migration du 30/11 non appliquée) : comportement d'avant.
-    const { data, error: readErr } = await db.from("deal_scores").select("score, hubspot_score").eq("deal_id", dealId).maybeSingle();
-    const row = data as { score: DealScore | null; hubspot_score: number | null } | null;
-    if (!readErr && row && typeof row.hubspot_score === "number" && row.score) kept = row.score;
-  }
-
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  _opts: { trigger?: DealScoreTrigger } = {},
+): Promise<void> {
   const { error } = await db.from("deal_scores").upsert({
     deal_id: dealId,
-    ...(kept ? {} : { score: { total: result.total, components: result.components, reliability: result.reliability } }),
+    score: { total: result.total, components: result.components, reliability: result.reliability },
     reasoning: result.reasoning,
     next_action: result.next_action,
     qualification: result.qualification ?? null,
@@ -618,22 +610,8 @@ export async function persistDealScore(
 
   // Marqueur du modèle (colonne de la migration du 30/11, best-effort) : le
   // delta du récap de call ne compare que deux scores BANT.
-  if (!kept) {
-    const { error: smErr } = await db.from("deal_scores").update({ score_model: SCORE_MODEL }).eq("deal_id", dealId);
-    if (smErr) console.warn("[deal-scoring] score_model non écrit:", smErr.message);
-  }
-
-  if (kept) {
-    const { error: hErr } = await db.from("deal_score_history").insert({
-      deal_id: dealId,
-      score: Math.round(result.total),
-      score_model: SCORE_MODEL,
-      triggered_by: opts.trigger === "manual" ? "manual" : "cron",
-      hubspot_written: false,
-      detail: { kept_score: kept.total, reason: "synced_card_changes_only_after_a_call" },
-    });
-    if (hErr) console.warn("[deal-scoring] deal_score_history non écrit:", hErr.message);
-  }
+  const { error: smErr } = await db.from("deal_scores").update({ score_model: SCORE_MODEL }).eq("deal_id", dealId);
+  if (smErr) console.warn("[deal-scoring] score_model non écrit:", smErr.message);
 
   if (result.key_events?.length) {
     const { error: keErr } = await db
@@ -660,5 +638,4 @@ export async function persistDealScore(
     .update({ next_move: result.next_move })
     .eq("deal_id", dealId);
   if (nmErr) console.warn("[deal-scoring] next_move non persisté (migration deals_next_move_reopen_chat.sql ?):", nmErr.message);
-  return { kept };
 }
