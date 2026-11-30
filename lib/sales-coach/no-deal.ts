@@ -26,14 +26,16 @@
 //     7 jours : dès que la carte existe avec ce contact, la ligne est rattachée
 //     et le debrief part.
 //
-// Mode : SALES_COACH_NO_DEAL_ALERTS=on pour écrire aux commerciaux. Toute autre
-// valeur (défaut) = mode test : chaque décision, silencieuse ou non, arrive en
-// une ligne dans le DM d'Arthur, personne d'autre n'est écrit.
+// Mode : réglage sales_coach_no_deal_alerts (guide_defaults.hubspot_cutover,
+// modifiable sans redéploiement). on = DM aux commerciaux ; test (défaut, et
+// réglage illisible) = chaque décision, silencieuse ou non, arrive en une
+// ligne dans le DM d'Arthur, personne d'autre n'est écrit.
 // Échec fermé : colonne no_deal_check absente, juge en erreur, transcript
 // illisible -> silence.
 
 import type Anthropic from "@anthropic-ai/sdk";
 import { db } from "@/lib/db";
+import { loadCutoverState } from "@/lib/hubspot/cutover";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { withForcedTool } from "@/lib/models/compat";
 import { logUsage } from "@/lib/log-usage";
@@ -67,7 +69,15 @@ const JUDGE_MODEL = "claude-sonnet-5-5";
 const MAX_TRANSCRIPT_CHARS = 15_000;
 const MIN_TRANSCRIPT_CHARS = 1000;
 
-const liveMode = () => process.env.SALES_COACH_NO_DEAL_ALERTS === "on";
+/** Réglage sales_coach_no_deal_alerts. Illisible = test (échec fermé : aucun commercial n'est écrit). */
+async function liveMode(): Promise<boolean> {
+  try {
+    return (await loadCutoverState()).values.sales_coach_no_deal_alerts === "on";
+  } catch (e) {
+    console.warn("[no-deal] settings unreadable, test mode:", errMsg(e));
+    return false;
+  }
+}
 
 interface Row {
   id: string;
@@ -445,7 +455,7 @@ export async function processNoDealCheck(id: string, siteOrigin: string | null):
   if (!row?.no_deal_check) return { id, status: "skipped", reason: "no_check" };
   const claimed = await claim(row);
   if (!claimed) return { id, status: "skipped", reason: "not_claimable" };
-  const test = !liveMode();
+  const test = !(await liveMode());
   const finish = async (patch: Partial<NoDealCheck> & { status: NoDealStatus }): Promise<NoDealOutcome> => {
     await writeCheck(id, { ...claimed, ...patch, lease_until: null, decided_at: new Date().toISOString(), test });
     return { id, status: patch.status, reason: patch.reason ?? undefined };

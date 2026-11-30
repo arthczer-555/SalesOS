@@ -143,6 +143,13 @@ export const CUTOVER_SETTINGS = {
     description:
       "Lead validation in the #1a-new-incoming-leads thread: the bot replies to each real request (contact, company, Source, offer) and tags Quentin, who validates by tagging the owner (contact + call task assigned to them, same path as the Lead Manager). Email-only forms are skipped. test = proposals are mirrored to Arthur's DM and only TEST call tasks are created.",
   },
+  sales_coach_no_deal_alerts: {
+    values: ["test", "on"],
+    default: "test",
+    live: ["on"],
+    description:
+      "External Claap meeting with no HubSpot card: 30 min after the meeting, HubSpot is re-checked, then an AI judge reads the transcript and only a certain prospect sale gets a DM to the salespeople who attended. on = DMs to the salespeople, test = every decision (silent or not) arrives as one line in Arthur's DM, nobody else is written to.",
+  },
 } as const;
 
 export type CutoverKey = keyof typeof CUTOVER_SETTINGS;
