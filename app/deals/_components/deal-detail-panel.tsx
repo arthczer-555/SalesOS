@@ -18,6 +18,7 @@ import {
 import {
   type DealScore,
 } from "@/lib/deal-scoring";
+import type { RescoreJobStatus, RescoreResult } from "@/lib/deals/rescore";
 import { COLORS } from "@/lib/design/tokens";
 import { Card } from "@/components/ui/card";
 import { SectionHeader } from "@/components/ui/section-header";
@@ -39,6 +40,24 @@ import {
   DealRetroplanningCard,
   DealStageStepper,
 } from "./deal-strategy-cards";
+
+// Rescore en fond : abandon du polling après 3 min (job perdu côté serveur).
+const RESCORE_WATCHDOG_MS = 180_000;
+
+type RescoreStartResponse = { status?: "running"; jobId?: string; error?: string };
+type RescoreJobResponse = { status: RescoreJobStatus; result: RescoreResult | null; error: string | null };
+
+/**
+ * Lit une réponse de /api/deals/score. Une page HTML (timeout ou erreur de la
+ * plateforme) donne un message lisible au lieu de "Unexpected token '<'".
+ */
+async function readRescoreResponse<T>(r: Response): Promise<T> {
+  const ct = r.headers.get("content-type") ?? "";
+  if (!ct.includes("application/json")) {
+    throw new Error(r.status === 504 || r.status === 502 ? "the server timed out" : `unexpected server response (${r.status})`);
+  }
+  return (await r.json()) as T;
+}
 
 interface Props {
   details: DealDetails | null;
@@ -89,7 +108,11 @@ export function DealDetailPanel({
   // remplace dès qu'il passe sous elle.
   const { scrollRef, headerRef, compact: compactBar } = useCompactHeader(details?.id ?? null, !loading && !!details);
 
+  // Deal affiché, lu par un Rescore en cours (cf. rescore).
+  const currentDealRef = React.useRef<string | null>(null);
+
   React.useEffect(() => {
+    currentDealRef.current = details?.id ?? null;
     setAnalysis(null);
     setAnalysisStale(false);
     setAnalyzeError("");
@@ -98,6 +121,8 @@ export function DealDetailPanel({
     setEngagementsShown(5);
     setCoachOpen(false);
     setLocalScore(null);
+    setRescoring(false);
+    setRescoreNote(null);
   }, [details?.id]);
 
 
@@ -198,45 +223,75 @@ export function DealDetailPanel({
     }
   }, [details]);
 
+  // Rescore : en prod, POST renvoie un job (le scoring dépasse la limite
+  // synchrone de Netlify) que l'on poll jusqu'au résultat ; en dev, le
+  // résultat arrive directement. Un Rescore qui finit après un changement de
+  // fiche met à jour la liste, pas la fiche affichée.
   const rescore = React.useCallback(async () => {
     if (!details) return;
+    const dealId = details.id;
+    const isCurrent = () => currentDealRef.current === dealId;
     setRescoring(true);
     setRescoreNote(null);
     try {
       const r = await fetch("/api/deals/score", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dealId: details.id }),
+        body: JSON.stringify({ dealId }),
       });
-      const data = await r.json();
-      if (r.ok) {
-        const newScore: DealScore = { total: data.total, components: data.components, reliability: data.reliability };
-        setLocalScore({
-          score: newScore,
-          reasoning: data.reasoning ?? "",
-          next_action: data.next_action ?? "",
-          next_move: data.next_move ?? null,
-          scoredAt: new Date().toISOString(),
-          qualification: data.qualification ?? null,
-          key_events: Array.isArray(data.key_events) ? data.key_events : [],
-          kuna: Array.isArray(data.kuna) ? data.kuna : null,
-          committee: data.committee ?? null,
-          goLiveDate: data.go_live_date ?? null,
-        });
-        onRescore(details.id, newScore, data.reasoning ?? "", data.next_action ?? "");
-        setRescoreNote(
-          data.scoreKept
-            ? `Score kept at ${data.total}: it is synced with HubSpot and only changes after a call. Recomputed now: ${data.recomputedTotal}. Qualification and next move are refreshed.`
-            : null,
-        );
+      const data = await readRescoreResponse<RescoreStartResponse & Partial<RescoreResult>>(r);
+      // Score non calculé (sortie IA incomplète...) : le précédent est gardé, on le dit.
+      if (!r.ok) throw new Error(data.error ?? r.statusText);
+
+      let result: RescoreResult;
+      if (data.status === "running" && data.jobId) {
+        const jobId = data.jobId;
+        const startedAt = Date.now();
+        for (;;) {
+          if (Date.now() - startedAt > RESCORE_WATCHDOG_MS) throw new Error("no result after 3 min");
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          let job: RescoreJobResponse;
+          try {
+            job = await readRescoreResponse<RescoreJobResponse>(await fetch(`/api/deals/score?jobId=${encodeURIComponent(jobId)}`));
+          } catch {
+            continue; // coupure réseau passagère : prochain tick
+          }
+          if (job.status === "done" && job.result) {
+            result = job.result;
+            break;
+          }
+          if (job.status === "error") throw new Error(job.error ?? "unknown error");
+        }
       } else {
-        // Score non calculé (sortie IA incomplète...) : le précédent est gardé, on le dit.
-        setRescoreNote(`Rescore failed: ${data.error ?? r.statusText}. The previous score is kept.`);
+        result = data as RescoreResult;
       }
+
+      const newScore: DealScore = { total: result.total, components: result.components, reliability: result.reliability };
+      onRescore(dealId, newScore, result.reasoning ?? "", result.next_action ?? "");
+      if (!isCurrent()) return;
+      setLocalScore({
+        score: newScore,
+        reasoning: result.reasoning ?? "",
+        next_action: result.next_action ?? "",
+        next_move: result.next_move ?? null,
+        scoredAt: new Date().toISOString(),
+        qualification: result.qualification ?? null,
+        key_events: Array.isArray(result.key_events) ? result.key_events : [],
+        kuna: Array.isArray(result.kuna) ? result.kuna : null,
+        committee: result.committee ?? null,
+        goLiveDate: result.go_live_date ?? null,
+      });
+      setRescoreNote(
+        result.scoreKept
+          ? `Score kept at ${result.total}: it is synced with HubSpot and only changes after a call. Recomputed now: ${result.recomputedTotal}. Qualification and next move are refreshed.`
+          : null,
+      );
     } catch (e) {
-      setRescoreNote(`Rescore failed: ${e instanceof Error ? e.message : "network error"}. The previous score is kept.`);
+      if (isCurrent()) {
+        setRescoreNote(`Rescore failed: ${e instanceof Error ? e.message : "network error"}. The previous score is kept.`);
+      }
     } finally {
-      setRescoring(false);
+      if (isCurrent()) setRescoring(false);
     }
   }, [details, onRescore]);
 
@@ -406,7 +461,7 @@ export function DealDetailPanel({
           {/* Body : score BANT (avec le KUNA dépliable), next move, committee
               et retroplanning, puis les sections historiques. */}
           <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0, padding: "18px 20px" }}>
-          <DealBantCard score={activeScore} kuna={activeKuna} reasoning={activeReasoning} onRescore={rescore} rescoring={rescoring} />
+          <DealBantCard score={activeScore} kuna={activeKuna} reasoning={activeReasoning} scoredAt={activeScoredAt} onRescore={rescore} rescoring={rescoring} />
 
           {/* Next move juste sous le score ; son bouton ouvre la pop-up de discussion. */}
           {(activeNextMove || activeNextAction) && (

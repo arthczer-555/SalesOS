@@ -2,9 +2,8 @@
 
 import * as React from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { scoreBadge } from "@/lib/deal-scoring";
-import { SCORE_BAND_LABELS } from "@/lib/deals/bant";
 import { COLORS } from "@/lib/design/tokens";
+import { DealName, DealScoreRing } from "./board-bits";
 import type { Deal, LostDeal, Stage } from "../_helpers";
 import { fmt, fmtDate, isOverdue, lostWhen, stageColor } from "../_helpers";
 import { LostStatus } from "./deal-lost-column";
@@ -92,7 +91,6 @@ export function DealListGrouped({
                   <div style={{ fontSize: 12, color: COLORS.ink4, padding: "4px 12px 6px 38px" }}>No deal</div>
                 )}
                 {items.map((d) => {
-                  const badge = d.score ? scoreBadge(d.score.total) : null;
                   const active = d.id === selectedId;
                   const overdue = isOverdue(d.closedate);
                   return (
@@ -123,8 +121,8 @@ export function DealListGrouped({
                       }}
                     >
                       <span style={{ display: "flex", justifyContent: "space-between", gap: 8, width: "100%" }}>
-                        <span style={{ fontSize: 13, fontWeight: 600, color: COLORS.ink0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                          {d.dealname || "Untitled"}
+                        <span title={d.dealname || undefined} style={{ fontSize: 13, fontWeight: 600, color: COLORS.ink0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          <DealName name={d.dealname} />
                         </span>
                         <span style={{ fontSize: 12, fontWeight: 600, color: COLORS.ink0, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
                           {fmt(d.amount)}
@@ -140,27 +138,7 @@ export function DealListGrouped({
                             </span>
                           )}
                         </span>
-                        {badge ? (
-                          <span
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: 4,
-                              flexShrink: 0,
-                              fontSize: 11,
-                              fontWeight: 600,
-                              padding: "2px 7px",
-                              borderRadius: 999,
-                              background: badge.bg,
-                              color: badge.text,
-                            }}
-                          >
-                            <span style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{d.score!.total}</span>
-                            {SCORE_BAND_LABELS[badge.band]}
-                          </span>
-                        ) : (
-                          <span style={{ fontSize: 11, color: COLORS.ink4, fontStyle: "italic", flexShrink: 0 }}>Unscored</span>
-                        )}
+                        <DealScoreRing score={d.score ? d.score.total : null} />
                       </span>
                     </button>
                   );

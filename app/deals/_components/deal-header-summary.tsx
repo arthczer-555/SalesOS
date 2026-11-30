@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, ChevronDown, Lock, RefreshCw, Target, Zap } from "lucide-react";
+import { AlertTriangle, ChevronDown, Clock, Lock, RefreshCw, Target, Zap } from "lucide-react";
 import { scoreBadge, type DealScore } from "@/lib/deal-scoring";
 import {
   BANT_LOCK_MIN,
@@ -255,6 +255,29 @@ function BandLadder({ total }: { total: number }) {
 
 const kunaLabelOf = (key: string) => KUNA_DIMENSIONS.find((d) => d.key === key)?.label ?? key;
 
+// Critères KUNA évalués à chaque scoring mais volontairement hors BANT
+// (affichés pour info, ils ne comptent pas dans les 100 points).
+const UNSCORED_TITLE = "Other criteria (not in the score)";
+
+/** "just now", "12 min ago", "today at 14:32", "yesterday at 09:10", "27 Nov at 14:32". */
+function formatScoredAt(iso: string): string {
+  const d = new Date(iso);
+  const t = d.getTime();
+  if (!Number.isFinite(t)) return "";
+  const mins = Math.floor((Date.now() - t) / 60_000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  const time = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const dayDiff = Math.round((startOfToday.getTime() - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 864e5);
+  if (dayDiff <= 0) return `today at ${time}`;
+  if (dayDiff === 1) return `yesterday at ${time}`;
+  const sameYear = d.getFullYear() === startOfToday.getFullYear();
+  const date = d.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) });
+  return `${date} at ${time} (${dayDiff}d ago)`;
+}
+
 /**
  * Score de qualification BANT : 4 lettres sur 25 calculées depuis le KUNA,
  * dépliables critère par critère (le KUNA complet vit ici : plus de carte KUNA
@@ -266,16 +289,24 @@ export function DealBantCard({
   score,
   kuna,
   reasoning,
+  scoredAt,
   onRescore,
   rescoring,
 }: {
   score: DealScore | null;
   kuna: KunaEntry[] | null;
   reasoning: string | null;
+  scoredAt: string | null;
   onRescore: () => void;
   rescoring: boolean;
 }) {
   const [open, setOpen] = React.useState<Set<string>>(new Set());
+  // Recalcul chaque minute pour que "12 min ago" reste juste fiche ouverte.
+  const [, setTick] = React.useState(0);
+  React.useEffect(() => {
+    const id = setInterval(() => setTick((n) => n + 1), 60_000);
+    return () => clearInterval(id);
+  }, []);
   const [showAll, setShowAll] = React.useState(false);
 
   const alerts = (reasoning ?? "").split("\n").filter((l) => l.startsWith("⚠")).map((l) => l.replace(/^⚠\s*/, ""));
@@ -353,7 +384,16 @@ export function DealBantCard({
               <ChevronDown size={13} style={{ transform: showAll ? "rotate(180deg)" : "none", transition: "transform 0.15s" }} />
             </button>
           </div>
-          <BandLadder total={bant.total} />
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8, maxWidth: "100%" }}>
+            <BandLadder total={bant.total} />
+            <span
+              title={scoredAt ? new Date(scoredAt).toLocaleString("en-GB", { dateStyle: "full", timeStyle: "short" }) : undefined}
+              style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, color: COLORS.ink3, whiteSpace: "nowrap" }}
+            >
+              <Clock size={12} />
+              {rescoring ? "Rescoring…" : scoredAt ? <>Last scored {strong(formatScoredAt(scoredAt), COLORS.ink1)}</> : "Last scoring date unknown"}
+            </span>
+          </div>
         </div>
 
         {inServiceDiffers && (
@@ -418,19 +458,11 @@ export function DealBantCard({
           })}
         </div>
 
-        {showAll ? (
+        {/* Critères hors BANT : seulement dans la vue dépliée des 10 critères. */}
+        {showAll && (
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <span style={{ fontSize: 12, fontWeight: 600, color: COLORS.ink1 }}>Not scored</span>
+            <span style={{ fontSize: 12, fontWeight: 600, color: COLORS.ink1 }}>{UNSCORED_TITLE}</span>
             <CriteriaTable rows={unscored} />
-          </div>
-        ) : (
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 20px", padding: "10px 12px", borderRadius: 10, background: COLORS.bgSoft, fontSize: 12.5, color: COLORS.ink2 }}>
-            <span style={{ fontWeight: 600, color: COLORS.ink0 }}>Not scored</span>
-            {unscored.map((u) => (
-              <span key={u.key} title={u.entry?.evidence || undefined}>
-                {u.label}: {criterionEvidenceText(u).toLowerCase()}
-              </span>
-            ))}
           </div>
         )}
 

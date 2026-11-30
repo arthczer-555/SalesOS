@@ -5,9 +5,8 @@ import { useSearchParams } from "next/navigation";
 import { useUserMe } from "@/lib/hooks/use-user-me";
 import { useDeals, type DealsBoard } from "@/lib/hooks/use-deals";
 import { useLostDeals, type LostSort } from "@/lib/hooks/use-lost-deals";
-import { Zap, Search, RefreshCw, ArrowLeft } from "lucide-react";
-import { scoreBadge } from "@/lib/deal-scoring";
-import { SCORE_BAND_LABELS } from "@/lib/deals/bant";
+import { Zap, Search, RefreshCw, ArrowLeft, CalendarDays } from "lucide-react";
+import { COLUMN_HEADER_HEIGHT, COLUMN_PAD_TOP, DealName, DealScoreRing, OwnerAvatar } from "./_components/board-bits";
 import { ActiveFiltersStrip, DealFiltersBar, applyDealFilters, describeActiveFilters, DEFAULT_DEAL_FILTERS, type DealFilters } from "./_components/deal-filters";
 import { DealListGrouped } from "./_components/deal-list-grouped";
 import { DealDetailPanel } from "./_components/deal-detail-panel";
@@ -29,10 +28,10 @@ const DealCard = memo(function DealCard({
   deal: Deal;
   onClick: () => void;
 }) {
-  const badge = deal.score ? scoreBadge(deal.score.total) : null;
   const ref = deal.lastContacted || deal.lastModified;
   const overdue = isOverdue(deal.closedate);
 
+  // Deux lignes : nom + montant, puis score · close date … activité + owner.
   return (
     <button
       type="button"
@@ -41,80 +40,65 @@ const DealCard = memo(function DealCard({
       style={{
         display: "flex",
         flexDirection: "column",
-        gap: 10,
+        gap: 12,
         width: "100%",
-        padding: "12px 14px",
+        padding: "13px 14px",
         marginBottom: 8,
+        borderRadius: 10,
         textAlign: "left",
         cursor: "pointer",
         font: "inherit",
         color: "inherit",
       }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, width: "100%" }}>
-        <span style={{ fontWeight: 600, fontSize: 14, color: COLORS.ink0, lineHeight: 1.3, minWidth: 0, overflowWrap: "anywhere" }}>
-          {deal.dealname || "Untitled"}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, width: "100%" }}>
+        <span
+          style={{
+            fontWeight: 600,
+            fontSize: 13,
+            color: COLORS.ink0,
+            lineHeight: 1.35,
+            minWidth: 0,
+            overflowWrap: "anywhere",
+            display: "-webkit-box",
+            WebkitLineClamp: 2,
+            WebkitBoxOrient: "vertical",
+            overflow: "hidden",
+          }}
+          title={deal.dealname || undefined}
+        >
+          <DealName name={deal.dealname} />
         </span>
-        <span style={{ fontSize: 13, fontWeight: 600, color: COLORS.ink0, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+        <span style={{ fontSize: 12.5, fontWeight: 600, color: COLORS.ink1, flexShrink: 0, lineHeight: 1.4, fontVariantNumeric: "tabular-nums" }}>
           {fmt(deal.amount)}
         </span>
       </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: COLORS.ink2, minWidth: 0 }}>
-        {deal.ownerName && (
-          <>
-            <span
-              aria-hidden="true"
-              style={{
-                width: 18,
-                height: 18,
-                borderRadius: "50%",
-                background: COLORS.bgSoft,
-                border: `1px solid ${COLORS.line}`,
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                fontSize: 10,
-                fontWeight: 600,
-                color: COLORS.ink1,
-                flexShrink: 0,
-              }}
-            >
-              {deal.ownerName.charAt(0).toUpperCase()}
-            </span>
-            <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{deal.ownerName}</span>
-          </>
-        )}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", minWidth: 0 }}>
+        <DealScoreRing score={deal.score ? deal.score.total : null} />
         {deal.closedate && (
-          <>
-            {deal.ownerName && <span aria-hidden="true" style={{ color: COLORS.ink4 }}>·</span>}
-            <span style={{ color: overdue ? COLORS.err : COLORS.ink2, fontWeight: overdue ? 600 : 400, whiteSpace: "nowrap" }}>
-              {overdue ? `Overdue · ${fmtDate(deal.closedate)}` : fmtDate(deal.closedate)}
-            </span>
-          </>
-        )}
-      </div>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, width: "100%" }}>
-        {badge ? (
           <span
+            title={overdue ? `Close date passed (${fmtDate(deal.closedate)})` : "Close date"}
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: 5,
-              fontSize: 11,
-              fontWeight: 600,
-              padding: "3px 8px",
-              borderRadius: 99,
-              color: badge.text,
-              background: badge.bg,
+              gap: 4,
+              fontSize: 11.5,
+              fontWeight: 500,
+              color: overdue ? COLORS.err : COLORS.ink2,
+              whiteSpace: "nowrap",
             }}
           >
-            <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 700 }}>{deal.score!.total}</span>
-            {SCORE_BAND_LABELS[badge.band]}
+            <CalendarDays size={12} strokeWidth={2} aria-hidden="true" />
+            {fmtDate(deal.closedate)}
           </span>
-        ) : (
-          <span style={{ fontSize: 11, color: COLORS.ink3, fontStyle: "italic" }}>Unscored</span>
         )}
-        {ref && <span style={{ fontSize: 11, color: COLORS.ink3 }}>{timeAgo(ref)}</span>}
+        <span style={{ flex: 1 }} />
+        {ref && (
+          <span title="Last activity" style={{ fontSize: 11, color: COLORS.ink4, whiteSpace: "nowrap" }}>
+            {timeAgo(ref)}
+          </span>
+        )}
+        {deal.ownerName && <OwnerAvatar name={deal.ownerName} />}
       </div>
     </button>
   );
@@ -157,7 +141,7 @@ const KanbanColumn = memo(function KanbanColumn({
           flexDirection: "column",
           alignItems: "center",
           gap: 10,
-          padding: "12px 0",
+          padding: `${COLUMN_PAD_TOP + 6}px 0 12px`,
           borderRadius: 12,
           border: "none",
           background: COLORS.bgSoft,
@@ -186,39 +170,67 @@ const KanbanColumn = memo(function KanbanColumn({
   }
 
   return (
-    <div style={{ flex: `1 0 ${OPEN_MIN_WIDTH}px`, maxWidth: 340, display: "flex", flexDirection: "column", minHeight: 0 }}>
-      <div style={{ padding: "4px 4px 10px" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-          <button
-            type="button"
-            onClick={onToggle}
-            title="Collapse"
+    <div style={{ flex: `1 0 ${OPEN_MIN_WIDTH}px`, maxWidth: 340, display: "flex", flexDirection: "column", minHeight: 0, paddingTop: COLUMN_PAD_TOP }}>
+      {/* En-tête à hauteur fixe (nom d'étape sur une ligne) : les cartes de
+          toutes les colonnes démarrent à la même hauteur. */}
+      <button
+        type="button"
+        onClick={onToggle}
+        title={`${stage.label} · click to collapse`}
+        style={{
+          height: COLUMN_HEADER_HEIGHT,
+          flexShrink: 0,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+          gap: 3,
+          padding: "0 4px",
+          marginBottom: 6,
+          border: "none",
+          background: "transparent",
+          cursor: "pointer",
+          textAlign: "left",
+          minWidth: 0,
+          width: "100%",
+        }}
+      >
+        <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0, width: "100%" }}>
+          <span style={{ width: 7, height: 7, borderRadius: "50%", background: color, flexShrink: 0 }} aria-hidden="true" />
+          <span
             style={{
-              display: "inline-flex",
-              alignItems: "flex-start",
-              gap: 7,
-              padding: 0,
-              border: "none",
-              background: "transparent",
-              cursor: "pointer",
-              textAlign: "left",
+              fontWeight: 600,
+              fontSize: 13,
+              color: COLORS.ink0,
+              lineHeight: 1.3,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
               minWidth: 0,
             }}
           >
-            <span style={{ width: 8, height: 8, borderRadius: "50%", background: color, marginTop: 5, flexShrink: 0 }} aria-hidden="true" />
-            <span style={{ fontWeight: 600, fontSize: 13, color: COLORS.ink0, lineHeight: 1.4 }}>{stage.label}</span>
-          </button>
-          <span style={{ fontSize: 13, fontWeight: 600, color: COLORS.ink0, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
-            {(totalAmount / 1000).toFixed(0)}k€
+            {stage.label}
           </span>
-        </div>
-        <div style={{ fontSize: 12, color: COLORS.ink2, marginTop: 3, paddingLeft: 15 }}>
+        </span>
+        <span style={{ fontSize: 12, color: COLORS.ink3, paddingLeft: 14, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
           {deals.length} deal{deals.length > 1 ? "s" : ""}
-        </div>
-      </div>
-      <div className="thin-scrollbar" style={{ flex: 1, overflowY: "auto", paddingBottom: 8, paddingRight: 2 }}>
+          <span aria-hidden="true" style={{ margin: "0 5px", color: COLORS.ink5 }}>·</span>
+          <span style={{ color: COLORS.ink1, fontWeight: 600 }}>{(totalAmount / 1000).toFixed(0)}k€</span>
+        </span>
+      </button>
+      <div className="thin-scrollbar" style={{ flex: 1, overflowY: "auto", paddingBottom: 12, paddingRight: 2 }}>
         {deals.length === 0 ? (
-          <div style={{ textAlign: "center", fontSize: 12, color: COLORS.ink4, padding: "16px 0" }}>No deal</div>
+          <div
+            style={{
+              textAlign: "center",
+              fontSize: 12,
+              color: COLORS.ink4,
+              padding: "14px 0",
+              borderRadius: 10,
+              border: `1px dashed ${COLORS.lineStrong}`,
+            }}
+          >
+            No deal
+          </div>
         ) : (
           deals.map((deal) => <DealCard key={deal.id} deal={deal} onClick={() => onSelect(deal)} />)
         )}
@@ -706,11 +718,11 @@ function DealsPageInner() {
                 style={{
                   display: "flex",
                   height: "100%",
-                  gap: 12,
-                  padding: "14px 20px",
+                  gap: 10,
+                  padding: "8px 16px 0",
                   minWidth: stages.reduce(
-                    (w, s) => w + (isStageCollapsed(s.id) ? COLLAPSED_WIDTH : OPEN_MIN_WIDTH) + 12,
-                    40 + LOST_COLUMN_WIDTH + 12
+                    (w, s) => w + (isStageCollapsed(s.id) ? COLLAPSED_WIDTH : OPEN_MIN_WIDTH) + 10,
+                    32 + LOST_COLUMN_WIDTH + 10
                   ),
                 }}
               >

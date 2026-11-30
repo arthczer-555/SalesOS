@@ -7,11 +7,12 @@ import { lossReasonLabel } from "@/lib/deals/loss-analysis";
 import type { LostSort } from "@/lib/hooks/use-lost-deals";
 import type { LostDeal } from "../_helpers";
 import { fmt, lostWhen } from "../_helpers";
+import { COLUMN_HEADER_HEIGHT, COLUMN_PAD_TOP, DealName, OwnerAvatar } from "./board-bits";
 
 export const LOST_COLUMN_WIDTH = 280;
 const LOST_DOT = "#b91c1c";
 
-const pill: React.CSSProperties = { fontSize: 11, fontWeight: 600, padding: "3px 8px", borderRadius: 99 };
+const pill: React.CSSProperties = { fontSize: 11, fontWeight: 600, padding: "2px 7px", borderRadius: 6 };
 
 // Date de relance de l'analyse : "Reopen Mar 2027", en orange une fois passée.
 function ReopenPill({ date }: { date: string }) {
@@ -68,32 +69,43 @@ const LostCard = React.memo(function LostCard({ deal, onClick }: { deal: LostDea
       style={{
         display: "flex",
         flexDirection: "column",
-        gap: 9,
+        gap: 11,
         width: "100%",
-        padding: "12px 14px",
+        padding: "13px 14px",
         marginBottom: 8,
+        borderRadius: 10,
         textAlign: "left",
         cursor: "pointer",
         font: "inherit",
         color: "inherit",
       }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, width: "100%" }}>
-        <span style={{ fontWeight: 600, fontSize: 14, color: COLORS.ink0, lineHeight: 1.3, minWidth: 0, overflowWrap: "anywhere" }}>
-          {deal.dealname || "Untitled"}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, width: "100%" }}>
+        <span
+          title={deal.dealname || undefined}
+          style={{
+            fontWeight: 600,
+            fontSize: 13,
+            color: COLORS.ink0,
+            lineHeight: 1.35,
+            minWidth: 0,
+            overflowWrap: "anywhere",
+            display: "-webkit-box",
+            WebkitLineClamp: 2,
+            WebkitBoxOrient: "vertical",
+            overflow: "hidden",
+          }}
+        >
+          <DealName name={deal.dealname} />
         </span>
-        <span style={{ fontSize: 13, fontWeight: 600, color: COLORS.ink2, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+        <span style={{ fontSize: 12.5, fontWeight: 600, color: COLORS.ink2, flexShrink: 0, lineHeight: 1.4, fontVariantNumeric: "tabular-nums" }}>
           {fmt(deal.amount)}
         </span>
       </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: COLORS.ink2, minWidth: 0 }}>
-        {deal.ownerName && (
-          <>
-            <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{deal.ownerName}</span>
-            <span aria-hidden="true" style={{ color: COLORS.ink4 }}>·</span>
-          </>
-        )}
-        <span style={{ color: LOST_DOT, fontWeight: 600, whiteSpace: "nowrap" }}>{lostWhen(deal.lostAt)}</span>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+        <span style={{ fontSize: 11.5, color: LOST_DOT, fontWeight: 500, whiteSpace: "nowrap" }}>{lostWhen(deal.lostAt)}</span>
+        <span style={{ flex: 1 }} />
+        {deal.ownerName && <OwnerAvatar name={deal.ownerName} />}
       </div>
       <LostStatus deal={deal} />
     </button>
@@ -101,8 +113,8 @@ const LostCard = React.memo(function LostCard({ deal, onClick }: { deal: LostDea
 });
 
 const SORT_OPTIONS: { key: LostSort; label: string }[] = [
-  { key: "lost", label: "Lost date" },
-  { key: "reopen", label: "Reopen date" },
+  { key: "lost", label: "Lost" },
+  { key: "reopen", label: "Reopen" },
 ];
 
 // Dernière colonne du board : deals perdus, triés par date de perte (le plus
@@ -144,53 +156,64 @@ export function LostKanbanColumn({
         background: COLORS.bgSoft,
         outline: `1px dashed ${COLORS.lineStrong}`,
         outlineOffset: -1,
-        padding: "10px 8px 0",
+        padding: `${COLUMN_PAD_TOP}px 8px 0`,
       }}
     >
-      <div style={{ padding: "4px 6px 10px" }}>
+      {/* Même hauteur d'en-tête que les colonnes ouvertes : cartes alignées. */}
+      <div
+        style={{
+          height: COLUMN_HEADER_HEIGHT,
+          flexShrink: 0,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+          gap: 3,
+          padding: "0 4px",
+          marginBottom: 6,
+        }}
+      >
         <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-          <span style={{ width: 8, height: 8, borderRadius: "50%", background: LOST_DOT, flexShrink: 0 }} aria-hidden="true" />
-          <span style={{ fontWeight: 600, fontSize: 13, color: COLORS.ink0 }}>Closed lost</span>
+          <span style={{ width: 7, height: 7, borderRadius: "50%", background: LOST_DOT, flexShrink: 0 }} aria-hidden="true" />
+          <span style={{ fontWeight: 600, fontSize: 13, color: COLORS.ink0, lineHeight: 1.3, flex: 1 }}>Closed lost</span>
+          <div
+            role="radiogroup"
+            aria-label="Sort lost deals"
+            style={{ display: "flex", gap: 2, padding: 2, borderRadius: 7, background: COLORS.bgCard, border: `1px solid ${COLORS.line}` }}
+          >
+            {SORT_OPTIONS.map((o) => {
+              const active = effectiveSort === o.key;
+              const disabled = sortLocked && o.key === "reopen";
+              return (
+                <button
+                  key={o.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  disabled={disabled}
+                  title={disabled ? "Clear the search to sort by reopen date" : `Sort by ${o.label.toLowerCase()} date`}
+                  onClick={() => onSortChange(o.key)}
+                  style={{
+                    padding: "2px 8px",
+                    borderRadius: 5,
+                    border: "none",
+                    background: active ? COLORS.ink0 : "transparent",
+                    color: active ? "#fff" : disabled ? COLORS.ink4 : COLORS.ink2,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: disabled ? "default" : "pointer",
+                  }}
+                >
+                  {o.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <div
-          role="radiogroup"
-          aria-label="Sort lost deals"
-          style={{ display: "flex", gap: 2, marginTop: 8, padding: 2, borderRadius: 8, background: COLORS.bgCard, border: `1px solid ${COLORS.line}` }}
-        >
-          {SORT_OPTIONS.map((o) => {
-            const active = effectiveSort === o.key;
-            const disabled = sortLocked && o.key === "reopen";
-            return (
-              <button
-                key={o.key}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                disabled={disabled}
-                title={disabled ? "Clear the search to sort by reopen date" : undefined}
-                onClick={() => onSortChange(o.key)}
-                style={{
-                  flex: 1,
-                  padding: "5px 0",
-                  borderRadius: 6,
-                  border: "none",
-                  background: active ? COLORS.ink0 : "transparent",
-                  color: active ? "#fff" : disabled ? COLORS.ink4 : COLORS.ink1,
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: disabled ? "default" : "pointer",
-                }}
-              >
-                {o.label}
-              </button>
-            );
-          })}
-        </div>
-        <div style={{ fontSize: 12, color: COLORS.ink2, marginTop: 6, paddingLeft: 2 }}>
-          {effectiveSort === "reopen" ? "Next reopening first, analyzed deals only" : "Newest loss first"}
+        <div style={{ fontSize: 12, color: COLORS.ink3, paddingLeft: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          {effectiveSort === "reopen" ? "Next reopening first · analyzed only" : "Newest loss first"}
         </div>
       </div>
-      <div className="thin-scrollbar" style={{ flex: 1, overflowY: "auto", paddingBottom: 8, paddingRight: 2 }}>
+      <div className="thin-scrollbar" style={{ flex: 1, overflowY: "auto", paddingBottom: 12, paddingRight: 2 }}>
         {error ? (
           <div style={{ fontSize: 12, color: COLORS.err, padding: "8px 6px", lineHeight: 1.45 }}>
             Could not load lost deals: {error}
