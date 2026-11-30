@@ -61,7 +61,7 @@ export function renderDealPost(v: DealPostView): string {
   const lines: string[] = [];
   if (v.banner === "preview") lines.push(`:test_tube: Test · would be posted in #${MEETINGS_CHANNEL_NAME}`);
   if (v.banner === "test_card") lines.push(":test_tube: TEST card · only sent to you");
-  lines.push(`:calendar: *New deal* created by ${v.creatorName ?? "a HubSpot user"}: ${url ? `<${url}|${name}>` : name} (${v.pipelineLabel ?? "Prospection"} › ${v.stageLabel ?? "unknown stage"})`);
+  lines.push(`:calendar: *New meeting and card created* by ${v.creatorName ?? "a HubSpot user"}: ${url ? `<${url}|${name}>` : name} (${v.pipelineLabel ?? "Prospection"} › ${v.stageLabel ?? "unknown stage"})`);
 
   const c = d.contacts[0];
   const more = d.contactCount > 1 ? ` (+${d.contactCount - 1} more)` : "";
