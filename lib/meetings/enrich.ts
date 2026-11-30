@@ -5,7 +5,7 @@
 
 import { db } from "@/lib/db";
 import { hubspotFetch, hubspotSearchAll, PUBLIC_EMAIL_DOMAINS_FOR_DEAL_LOOKUP } from "@/lib/hubspot";
-import { openCardsOfCompany, openCardsOfContact, readDealsLite, type DealLite } from "@/lib/hubspot/cards";
+import { listOpenCards, openCardsOfCompany, openCardsOfContact, readDealsLite, type DealLite } from "@/lib/hubspot/cards";
 import { getStageLabels, isCustomerSuccessPipelineId, isTestDealName } from "@/lib/hubspot/pipeline-model";
 import { jaroWinkler, normalizeCompany, normalizePerson } from "@/lib/fuzzy-match";
 import {
@@ -180,6 +180,30 @@ async function isExistingClient(companyId: string): Promise<boolean> {
   return deals.some((d) => d.wonFlag || d.dealstage === "closedwon" || isCustomerSuccessPipelineId(d.pipeline));
 }
 
+/** Nom de carte ramené à la société : "Ethypharm - New Deal" -> "ethypharm". */
+function cardCompanyName(dealname: string): string {
+  return normalizeCompany(dealname.replace(/^\s*test\d*\s*-\s*/i, "").replace(/\s+[-–]\s+.*$/, "").replace(/\([^)]*\)/g, " "));
+}
+
+/**
+ * Carte ouverte au nom proche de la société annoncée, quand ni le contact ni la
+ * société ne portent de carte ("Etypharm" annoncé, carte "Ethypharm - New
+ * Deal" ; carte créée sans société associée). Une seule, sinon rien. Trouvée
+ * ainsi, elle donne toujours une question, jamais le silence.
+ */
+async function openCardByCloseName(companyLabel: string, visible: (d: DealLite) => boolean): Promise<DealLite | null> {
+  const target = normalizeCompany(companyLabel);
+  if (target.length < 3) return null;
+  const threshold = target.length >= 5 ? 0.9 : 0.97;
+  const scored = (await listOpenCards())
+    .filter(visible)
+    .map((d) => ({ d, score: jaroWinkler(cardCompanyName(d.dealname), target) }))
+    .filter((x) => x.score >= threshold)
+    .sort((a, b) => b.score - a.score);
+  if (!scored.length || (scored[1] && scored[1].score === scored[0].score)) return null;
+  return scored[0].d;
+}
+
 // ── Lead validé (#1a-new-incoming-leads) ────────────────────────────────────
 
 interface LeadMatch {
@@ -348,6 +372,9 @@ export interface EnrichContext {
 export async function buildProposal(row: AnnouncementRow, extraction: Extraction, ctx: EnrichContext): Promise<Proposal> {
   const o = row.overrides ?? {};
   const warnings: string[] = [];
+  // Doutes d'identification : une carte trouvée ainsi donne une question, jamais le silence (decision.ts).
+  const uncertain: string[] = [];
+  let lookupFailed = false;
   const roster = ctx.roster;
 
   // Contacts (jamais un collègue Coachello).
@@ -373,10 +400,10 @@ export async function buildProposal(row: AnnouncementRow, extraction: Extraction
     lead = await findValidatedLead(knownEmails, primaryName, companyLabel);
   } catch (e) {
     console.warn("[meetings/enrich] inbound leads not checked:", errMsg(e));
-    warnings.push("I could not check the inbound leads: some details may be missing.");
+    lookupFailed = true;
   }
-  if (lead?.matchedBy === "company_only") warnings.push(`Matched to the inbound lead of ${lead.companyName ?? "this company"} (${lead.contactName ?? "contact"}) : check it is the right contact.`);
-  if (lead?.matchedBy === "name_only") warnings.push(`Found the inbound lead of ${lead.contactName ?? "this contact"} at ${lead.companyName ?? "another company"}: check the company.`);
+  if (lead?.matchedBy === "company_only") uncertain.push(`Matched to the inbound lead of ${lead.companyName ?? "this company"} (${lead.contactName ?? "contact"}): check it is the right contact.`);
+  if (lead?.matchedBy === "name_only") uncertain.push(`Found the inbound lead of ${lead.contactName ?? "this contact"} at ${lead.companyName ?? "another company"}: check the company.`);
   if (lead) {
     if (!primaryEmail && lead.email) {
       primaryEmail = lead.email;
@@ -403,7 +430,7 @@ export async function buildProposal(row: AnnouncementRow, extraction: Extraction
       const ofCompany = companyId ? found.filter((c) => c.companyId === companyId) : [];
       const pick = ofCompany.length === 1 ? ofCompany[0] : found.length === 1 ? found[0] : null;
       if (pick) hsContact = pick;
-      else if (found.length > 1) warnings.push(`Several contacts are named ${primaryName}: reply with the right email.`);
+      else if (found.length > 1) uncertain.push(`Several contacts are named ${primaryName} in HubSpot: reply with the right email.`);
     }
     if (hsContact) {
       if (!primaryEmail && hsContact.email) {
@@ -421,8 +448,10 @@ export async function buildProposal(row: AnnouncementRow, extraction: Extraction
       if (c) companyId = c.id;
     }
     if (!companyId && companyLabel) {
-      const c = (await companyByExactName(companyLabel)) ?? (await companyByFuzzyName(companyLabel));
+      const exact = await companyByExactName(companyLabel);
+      const c = exact ?? (await companyByFuzzyName(companyLabel));
       if (c) companyId = c.id;
+      if (c && !exact) uncertain.push(`Company matched by a close name in HubSpot (${c.name ?? "?"}): check it is the right one.`);
     }
     // Nom HubSpot de la société : il remplace le nom annoncé seulement si l'annonce
     // n'en donnait pas (une filiale ne prend pas le nom de sa maison mère).
@@ -444,12 +473,12 @@ export async function buildProposal(row: AnnouncementRow, extraction: Extraction
         primaryEmail = hsContact.email;
         primaryName = hsContact.name;
         emailSource = "hubspot";
-        warnings.push(`Contact found by job title (${hsContact.title}): check it is the right person.`);
+        uncertain.push(`Contact found by job title (${hsContact.title}): check it is the right person.`);
       }
     }
   } catch (e) {
     console.warn("[meetings/enrich] HubSpot lookup incomplete:", errMsg(e));
-    warnings.push("I could not check HubSpot completely: some details may be missing.");
+    lookupFailed = true;
   }
 
   const contacts: ProposalContact[] = [
@@ -458,33 +487,41 @@ export async function buildProposal(row: AnnouncementRow, extraction: Extraction
     ...(o.extraContacts ?? []).map((c) => ({ name: c.name, title: null, email: c.email.toLowerCase(), hubspotContactId: null, emailSource: "thread" as FieldSource })),
   ].filter((c, i) => i === 0 || c.name || c.email);
 
-  // 3. Carte ouverte (Prospection ou Sales) du contact ou de la société.
+  // 3. Carte ouverte (Prospection ou Sales) : celle du contact d'abord, sinon celle de la société.
   let existingCard: Proposal["existingCard"] = null;
   try {
-    const open: DealLite[] = [];
-    if (hsContact) open.push(...(await openCardsOfContact(hsContact.id)));
-    if (companyId) open.push(...(await openCardsOfCompany(companyId)));
-    const visible = open.filter((d) => (ctx.testMode ? true : !isTestDealName(d.dealname)));
-    const pick = visible.sort((a, b) => b.lastModified.localeCompare(a.lastModified))[0];
+    const visible = (d: DealLite) => (ctx.testMode ? true : !isTestDealName(d.dealname));
+    const ofContact = hsContact ? (await openCardsOfContact(hsContact.id)).filter(visible) : [];
+    const ofCompany = !ofContact.length && companyId ? (await openCardsOfCompany(companyId)).filter(visible) : [];
+    let pick: DealLite | null = ofContact[0] ?? ofCompany[0] ?? null;
+    if (!pick && companyLabel) {
+      pick = await openCardByCloseName(companyLabel, visible);
+      if (pick) uncertain.push("Card found by its name: it is not linked to this contact or company in HubSpot.");
+    }
     if (pick) {
       const labels = await getStageLabels().catch(() => ({ stages: {} as Record<string, string>, pipelines: {} as Record<string, string> }));
-      existingCard = { id: pick.id, name: pick.dealname || pick.id, stageLabel: labels.stages[pick.dealstage] ?? null, pipelineLabel: labels.pipelines[pick.pipeline] ?? null };
+      existingCard = {
+        id: pick.id,
+        name: pick.dealname || pick.id,
+        stageLabel: labels.stages[pick.dealstage] ?? null,
+        pipelineLabel: labels.pipelines[pick.pipeline] ?? null,
+        on: ofContact.length ? "contact" : "company",
+        ownerName: memberByOwnerId(roster, pick.ownerId)?.name ?? null,
+      };
     }
   } catch (e) {
     console.warn("[meetings/enrich] open cards not checked:", errMsg(e));
-    warnings.push("I could not check for an existing card.");
+    lookupFailed = true;
   }
 
-  // 4. Client, partenaire.
-  let kind = extraction.meeting_kind;
+  // 4. Client, partenaire. Le type de meeting est celui que dit l'annonce : un
+  // prospect dans une société déjà cliente (autre filiale) reste un prospect.
+  const kind = extraction.meeting_kind;
+  let isClient = false;
   if (companyId) {
-    const client = await isExistingClient(companyId).catch(() => false);
-    if (client) {
-      if (kind === "prospect") kind = "client";
-      warnings.push(`${companyLabel ?? "This company"} is already a client.`);
-    }
+    isClient = await isExistingClient(companyId).catch(() => false);
+    if (isClient) warnings.push(`${companyLabel ?? "This company"} is already a client.`);
   }
-  // Meeting partenaire ou non commercial : l'en-tête et la consigne du message le disent (proposal.ts).
 
   // 5. Owner : correction du fil, collègue qui mène le meeting, sinon l'auteur.
   const poster = memberBySlackId(roster, row.posted_by_slack_id);
@@ -515,16 +552,16 @@ export async function buildProposal(row: AnnouncementRow, extraction: Extraction
     originSource = "lead";
   }
   if (!origin) {
-    origin = originOfSourceKey(extraction.source_key) ?? (kind === "client" ? "Existing Customer" : null);
+    origin = originOfSourceKey(extraction.source_key) ?? (kind === "client" || isClient ? "Existing Customer" : null);
     originSource = origin ? "post" : null;
   }
   const offerTypes = o.offerTypes ?? (lead?.offerTypes.length ? lead.offerTypes : extraction.offer_types);
   const saleType: SaleType = o.saleType ?? lead?.saleType ?? (extraction.is_rfp ? "rfp" : DEFAULT_SALE_TYPE);
   const referringPartner = o.referringPartner || lead?.referringPartner || extraction.referring_partner || null;
 
-  // 7. Action.
+  // 7. Action. Meeting partenaire, client ou non commercial : pas de carte (le bot se tait).
   let action: Proposal["action"] = "create";
-  if ((kind === "partner" || kind === "other") && !o.createCardAnyway) action = "none";
+  if ((kind === "partner" || kind === "other" || kind === "client") && !o.createCardAnyway) action = "none";
   else if (existingCard && o.cardAction !== "new_card") action = "link";
 
   // 8. Doublon.
@@ -536,6 +573,8 @@ export async function buildProposal(row: AnnouncementRow, extraction: Extraction
   if (action === "create") {
     if (!primaryEmail && !o.forceNoEmail) missing.push("email");
     if (!companyLabel && !primaryName) missing.push("company");
+    // r1_date est exigée par HubSpot à la création en R1 scheduled.
+    if (!(o.meetingDate || extraction.meeting_date)) missing.push("date");
     if (!origin) missing.push("source");
     if (origin && originNeedsPartner(origin) && !referringPartner) missing.push("partner");
   }
@@ -571,6 +610,8 @@ export async function buildProposal(row: AnnouncementRow, extraction: Extraction
     action,
     duplicateOf,
     warnings,
+    uncertain,
+    lookupFailed,
     missing,
     allowedSlackUserIds: allowed,
     cardName: companyLabel || primaryName || "New meeting",

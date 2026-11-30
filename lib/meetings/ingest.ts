@@ -94,6 +94,8 @@ export async function ingestMeetingEvent(eventIdRaw: string | undefined, ev: Mee
     if (!ev.thread_ts) return inChannel;
     const row = await findByThread(ev.channel, ev.thread_ts);
     if (!row) return inChannel;
+    // Le bot s'est tu sur cette annonce (carte ouverte, partenaire...) : le fil est entre collègues, rien à traiter.
+    if (!row.bot_message_ts) return inChannel;
     return queue(eventId, row.id, "thread_message", ev.ts, ev.user, { text: announcementText(ev), files: announcementFiles(ev) }, dispatch);
   }
 

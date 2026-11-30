@@ -1,5 +1,6 @@
-// Types du flux #1y-new-meetings (décision du 2026-11-27) : une annonce de
-// meeting dans Slack devient, après un ✅, la carte Prospection / R1 scheduled.
+// Types du flux #1y-new-meetings. Depuis le 2026-11-30, le commercial crée la
+// carte lui-même dans HubSpot : le bot ne répond à une annonce que si aucune
+// carte n'existe (rappel + proposition, ✅ pour la créer) ou s'il doute.
 // L'état complet vit dans la table meeting_announcements.
 
 import type { DealOrigin, OfferType, SaleType } from "@/lib/leads/origin";
@@ -18,7 +19,11 @@ export type AnnouncementStatus =
   | "failed"
   | "duplicate"
   | "cancelled"
-  /** Une carte ouverte existe déjà : le bot la signale, rien n'est créé ni écrit ("new card" pour en créer une). */
+  /**
+   * Une carte ouverte existe déjà : rien n'est créé ni écrit. Le bot se tait si
+   * la carte est sur la société seulement, ou pose une question s'il doute que
+   * ce soit la bonne ("new card" pour en créer une).
+   */
   | "existing_card";
 
 /** Une décision est prise : la proposition ne bouge plus. */
@@ -77,7 +82,8 @@ export interface AnnouncementRow {
   meeting_date: string | null;
   meeting_at: string | null;
   hubspot_deal_id: string | null;
-  deal_link_origin: "created" | "linked" | null;
+  /** created : carte créée par le bot ; linked : carte ouverte existante ; hubspot : carte créée à la main dans HubSpot après l'annonce. */
+  deal_link_origin: "created" | "linked" | "hubspot" | null;
   lead_id: string | null;
   reminder_sent_at: string | null;
   decided_by: string | null;
@@ -165,7 +171,7 @@ export interface ProposalContact {
   emailSource: FieldSource | null;
 }
 
-export type MissingField = "email" | "owner" | "source" | "partner" | "company";
+export type MissingField = "email" | "owner" | "source" | "partner" | "company" | "date";
 
 export interface Proposal {
   version: number;
@@ -183,11 +189,22 @@ export interface Proposal {
   offerTypes: OfferType[];
   saleType: SaleType;
   lead: { id: string; validatedAt: string | null; permalink: string | null; taskId: string | null } | null;
-  /** Carte ouverte du contact ou de la société : le meeting y est relié plutôt que d'en créer une seconde. */
-  existingCard: { id: string; name: string; stageLabel: string | null; pipelineLabel: string | null } | null;
+  /**
+   * Carte ouverte du contact (on = contact) ou, à défaut, de la société
+   * (on = company) : le meeting y est relié plutôt que d'en créer une seconde.
+   */
+  existingCard: { id: string; name: string; stageLabel: string | null; pipelineLabel: string | null; on: "contact" | "company"; ownerName: string | null } | null;
   action: "create" | "link" | "none";
   duplicateOf: { id: string; permalink: string | null } | null;
   warnings: string[];
+  /**
+   * Identification incertaine (lead retrouvé par le nom seul ou la société seule,
+   * contact trouvé par son poste, homonymes, société au nom approchant) : une
+   * carte trouvée ainsi donne une question au lieu du silence.
+   */
+  uncertain: string[];
+  /** HubSpot, les leads ou les cartes n'ont pas pu être vérifiés complètement. */
+  lookupFailed: boolean;
   missing: MissingField[];
   allowedSlackUserIds: string[];
   cardName: string;

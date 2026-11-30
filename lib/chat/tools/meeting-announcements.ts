@@ -1,11 +1,13 @@
 // Outil CoachelloAI / Agents : les meetings annoncés dans #1y-new-meetings et
-// ce que CoachelloHQ en a fait (carte proposée, créée, reliée...). Même source
-// que le flux (table meeting_announcements, lib/meetings/*).
+// ce que CoachelloHQ en a fait, plus les cartes créées à la main dans HubSpot
+// qu'il a annoncées (bonne pratique du 30/11). Mêmes sources que le flux
+// (tables meeting_announcements et hubspot_deal_posts, lib/meetings/*).
 
 import type Anthropic from "@anthropic-ai/sdk";
 import { db } from "@/lib/db";
 import { hubspotDealUrl } from "@/lib/hubspot/urls";
 import { dealOriginLabel } from "@/lib/leads/origin";
+import { listDealPosts, type DealPostRow } from "@/lib/meetings/new-cards/store";
 import type { AnnouncementRow } from "@/lib/meetings/types";
 import type { ToolModule } from "./types";
 import { viewer } from "./viewer";
@@ -18,26 +20,35 @@ const STATUS_LABELS: Record<string, string> = {
   awaiting_info: "check mark given, a field is missing",
   creating: "card being created",
   created: "card created",
-  linked: "meeting linked to an open card",
+  linked: "meeting linked to an open card (or to the card created by hand in HubSpot afterwards)",
   skipped: "skipped (no card)",
   expired: "expired without an answer",
   failed: "creation failed",
   duplicate: "already announced",
   cancelled: "announcement deleted",
-  existing_card: "an open card already exists: nothing created, nothing written",
+  existing_card: "an open card already exists on the company (bot silent), or the bot asked whether the meeting belongs to it",
+};
+
+const CARD_SKIP_LABELS: Record<string, string> = {
+  deleted: "card deleted before the post",
+  not_prospection: "not in the Prospection pipeline",
+  created_by_coachellohq: "created by CoachelloHQ from #1y (the thread already says it)",
+  not_created_by_a_person: "created by a workflow, an integration or an import",
+  bulk: "part of a bulk creation (not posted)",
+  setting_off: "posts were off",
 };
 
 const defs: Anthropic.Tool[] = [
   {
     name: "get_meeting_announcements",
     description:
-      "Meetings annoncés par les commerciaux dans Slack #1y-new-meetings, et ce que CoachelloHQ en a fait. Depuis le 30/11/2026, c'est la SEULE voie de création des cartes HubSpot (la validation d'un lead ne crée plus que le contact et une tâche d'appel) : le bot lit l'annonce, propose la carte Prospection / R1 scheduled dans le fil, et un ✅ de l'auteur, de l'owner proposé ou d'un admin la crée (ou une réponse qui complète l'info manquante). Si une carte ouverte existe déjà, le bot la signale et ne crée ni n'écrit rien (statut existing_card). Pour chaque annonce : date du post, auteur, owner, contact (nom, poste, email et sa provenance : annonce, fil, lead inbound, HubSpot), société, date du meeting, Source, offre, type de vente, lead inbound d'origine, statut (proposed = en attente du ✅, awaiting_info = il manque un champ, created ou linked = carte créée ou reliée, skipped, expired, ignored = pas une annonce, duplicate, failed, cancelled), carte HubSpot, ce qui manque, avertissements, notes du fil. Source : table CoachelloHQ meeting_announcements, PAS HubSpot (pour l'étape actuelle d'une carte, utilise get_deals). Ne couvre pas les cartes créées à la main dans HubSpot. Les annonces de test sont exclues par défaut. Un non-admin ne voit que les annonces dont il est l'auteur ou l'owner.",
+      "Nouveaux meetings et nouvelles cartes depuis le 30/11/2026. Bonne pratique : le commercial crée la carte lui-même dans HubSpot (Prospection / R1 scheduled, avec contact, société, R1 date, owner, Source, Sale type) ; CoachelloHQ annonce chaque nouvelle carte Prospection dans Slack #1y-new-meetings (créateur, champs, champs manquants). Deux listes : (1) hubspot_cards = cartes créées à la main dans HubSpot reçues par le webhook : créateur, date, owner, contact, société, date du R1, Source, Sale type, champs manquants signalés, posté ou non et pourquoi (skip_reason), annonce #1y close, lead inbound relié, tâche d'appel close ; (2) announcements = messages postés par les commerciaux dans #1y et ce que le bot en a fait : il ne répond que si aucune carte n'existe (rappel de la créer + proposition, ✅ pour qu'il la crée) ou s'il doute ; il se tait si une carte est ouverte, pour un meeting partenaire ou client, pour un doublon ou du bavardage. Champs : date du post, auteur, owner, contact (nom, poste, email et sa provenance), société, date du meeting, Source, type de vente, statut (proposed = rappel + proposition en attente, awaiting_info = il manque un champ, created = carte créée par le bot, linked = carte ouverte ou créée ensuite à la main, existing_card = carte de la société ou question du bot, skipped, expired, ignored = pas une annonce ou meeting non commercial, duplicate, failed, cancelled), carte HubSpot, ce qui manque. Sources : tables CoachelloHQ hubspot_deal_posts et meeting_announcements, PAS HubSpot (pour l'étape actuelle d'une carte, utilise get_deals). Ne couvre pas les cartes créées avant le 30/11 ni hors pipeline Prospection. Les tests sont exclus par défaut. Un non-admin ne voit que ses annonces et les cartes qu'il a créées ou dont il est l'owner.",
     input_schema: {
       type: "object" as const,
       properties: {
         days: { type: "number", description: "Fenêtre en jours sur la date du post (défaut 30, max 120)." },
         status: { type: "string", description: "Ne garder qu'un statut (ex. proposed, awaiting_info, created)." },
-        include_tests: { type: "boolean", description: "Inclure les annonces du mode test (défaut false)." },
+        include_tests: { type: "boolean", description: "Inclure les annonces du mode test et les cartes TEST / DEMO (défaut false)." },
       },
       required: [],
     },
@@ -63,14 +74,48 @@ const handlers: ToolModule["handlers"] = {
     let rows = (data ?? []) as AnnouncementRow[];
     if (!v.isAdmin) rows = rows.filter((r) => r.posted_by_user_id === ctx.userId || r.owner_user_id === ctx.userId);
 
-    const { data: users } = await db.from("users").select("id, name, slack_user_id");
-    const bySlack = new Map(((users ?? []) as { id: string; name: string | null; slack_user_id: string | null }[]).filter((u) => u.slack_user_id).map((u) => [u.slack_user_id as string, u.name]));
+    const { data: users } = await db.from("users").select("id, name, slack_user_id, hubspot_owner_id");
+    const userRows = (users ?? []) as { id: string; name: string | null; slack_user_id: string | null; hubspot_owner_id: string | null }[];
+    const bySlack = new Map(userRows.filter((u) => u.slack_user_id).map((u) => [u.slack_user_id as string, u.name]));
+    const byOwner = new Map(userRows.filter((u) => u.hubspot_owner_id).map((u) => [u.hubspot_owner_id as string, u.name]));
+
+    // Cartes créées à la main dans HubSpot (webhook deal.creation). Table absente : signalé, pas "zéro carte".
+    let cards: DealPostRow[] = [];
+    let cardsError: string | null = null;
+    try {
+      cards = await listDealPosts(since);
+      if (input.include_tests !== true) cards = cards.filter((c) => !c.is_test);
+      if (!v.isAdmin) cards = cards.filter((c) => !!ctx.userOwnerId && (c.created_by_owner_id === ctx.userOwnerId || c.owner_id === ctx.userOwnerId));
+    } catch (e) {
+      cardsError = `${e instanceof Error ? e.message : String(e)} (migration supabase/migrations/hubspot_deal_posts.sql applied?)`;
+    }
 
     const counts: Record<string, number> = {};
     for (const r of rows) counts[r.status] = (counts[r.status] ?? 0) + 1;
 
     return JSON.stringify({
       period: { from: since.slice(0, 10), days, timezone: "Europe/Paris" },
+      hubspot_cards: cardsError
+        ? { error: `cards created in HubSpot unreadable: ${cardsError}. Do not report zero cards.` }
+        : cards.slice(0, 80).map((c) => ({
+            created_at: c.created_at,
+            card: { id: c.deal_id, name: c.deal_name, url: hubspotDealUrl(c.deal_id) },
+            created_by: c.created_by_name,
+            owner: c.owner_id ? byOwner.get(c.owner_id) ?? c.owner_id : null,
+            r1_date: c.r1_date,
+            source: c.origin ? dealOriginLabel(c.origin) : null,
+            sale_type: c.sale_type,
+            contact_emails: c.contact_emails,
+            status: c.status,
+            not_posted_because: c.skip_reason ? CARD_SKIP_LABELS[c.skip_reason] ?? c.skip_reason : null,
+            posted_to: c.posted_ts ? (c.mode === "on" && !c.is_test ? "#1y-new-meetings" : "test DM (preview)") : null,
+            missing_fields: c.missing,
+            closed_announcement: !!c.announcement_id,
+            inbound_lead_linked: !!c.lead_id,
+            call_task_completed: c.task_completed,
+            test_card: c.is_test,
+            error: c.error,
+          })),
       counts,
       announcements: rows.slice(0, 80).map((r) => {
         const p = r.proposal;

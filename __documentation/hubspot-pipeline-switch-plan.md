@@ -387,6 +387,17 @@ Tous dans `guide_defaults` (magasin clé/valeur déjà utilisé pour `model_pref
 ### 5.1 Création des cartes (schéma 2.2)
 
 > **Mise à jour du 27/11** : Arthur a changé la règle. Valider un lead crée le contact et une **tâche d'appel**, plus de carte (`hubspot_creation = contact_task` dès le 30/11). La seule création de carte devient l'annonce du meeting dans #1y-new-meetings (✅ sur la réponse du bot). Le détail est dans le README (Lead Manager, module New meetings). Le chemin décrit ci-dessous reste disponible en secours (`prospection`).
+>
+> **Mise à jour du 30/11** (remplace celle du 27/11 pour la création) : bonne pratique = **le commercial crée la carte lui-même dans HubSpot**, champs obligatoires contact, société, R1 date (`r1_date`), owner, Source, Sale type (+ `booked_by` de Gaëlle). HubSpot ne sait pas exiger le contact ni la société : le message les signale.
+> - Le webhook `deal.creation` (souscription à ajouter à l'app privée, même URL que le closed-won) met chaque carte en file (`hubspot_deal_posts`). La fonction `deal-created-background` la poste dans #1y-new-meetings avec ces champs + "created by", et un champ vide mentionne le créateur.
+>   - Filtres : Prospection seulement, créée par une personne, pas par CoachelloHQ ni par un import.
+>   - Coupe-circuit au-delà de 8 cartes d'un coup ; les cartes TEST / DEMO vont dans le DM d'Arthur.
+>   - Réglage `deal_created_post` (off / test / on).
+> - La carte créée à la main ferme la boucle : l'annonce #1y en attente est close, le lead inbound est relié, et en `on` seulement, sa tâche d'appel est close et les enregistrements Claap sont rattachés.
+> - #1y devient un filet de sécurité : le bot se tait (carte ouverte, partenaire, client, doublon, bavardage). Il ne répond que :
+>   - s'il n'y a pas de carte : rappel de la créer dans HubSpot + proposition (✅) ;
+>   - s'il doute : la carte a été trouvée par une identification incertaine, il pose une question.
+> - Le rappel à 24 h revérifie d'abord si une carte existe. Les cartes créées par le bot remplissent `r1_date` et `booked_by`. Détail dans le README (module New meetings).
 
 Nouveau chemin dans `lib/leads/finalize.ts`, appelé par `app/api/marketing/leads/[id]/finalize/route.ts` quand `hubspot_creation = prospection` et par la case TEST. Le chemin actuel reste dans la route jusqu'à la bascule, puis est supprimé.
 

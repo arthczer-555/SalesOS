@@ -3,13 +3,15 @@
  * rien n'est écrit dans HubSpot ni en base).
  *
  *   replay [--days 30] [--limit 40]   rejoue les vraies annonces récentes de #1y :
- *                                     analyse IA + enrichissement, tableau du résultat
+ *                                     analyse IA + enrichissement + décision du bot
+ *                                     (silence et pourquoi, rappel, doute)
  *   simulate --text "Rendez-vous pris avec ..." [--poster U123]
- *                                     analyse un texte, affiche la proposition Slack
+ *                                     analyse un texte, affiche la décision et le message
  *
  * Lancement : node --env-file=.env.local --no-warnings --import ./scripts/ts-hooks/register.mjs scripts/test-meeting-announcement.mts replay
  */
 import { MEETINGS_CHANNEL_ID } from "@/lib/meetings/config";
+import { SILENT_REASON_LABELS, replyDecision } from "@/lib/meetings/decision";
 import { buildProposal } from "@/lib/meetings/enrich";
 import { extractAnnouncement } from "@/lib/meetings/extract";
 import { announcementFiles, announcementText, humanizeMentions, type IncomingSlackMessage } from "@/lib/meetings/message";
@@ -94,25 +96,31 @@ if (cmd === "replay") {
   console.log(`${posts.length} posts in #1y-new-meetings over ${days} days\n`);
   let announcements = 0;
   let withEmail = 0;
+  const decisions: Record<string, number> = {};
   for (const m of posts) {
     try {
       const { extraction, proposal } = await analyzeOne(roster, m);
       const excerpt = announcementText(m).replace(/\s+/g, " ").slice(0, 90);
       if (!proposal) {
-        console.log(`· IGNORED  "${excerpt}"  -> ${extraction.reason}`);
+        console.log(`· SILENT   "${excerpt}"  -> not an announcement: ${extraction.reason}`);
         continue;
       }
       announcements++;
       const c = proposal.contacts[0];
       if (c?.email) withEmail++;
+      const d = replyDecision(extraction, proposal);
+      const label = d.kind === "silent" ? `SILENT (${SILENT_REASON_LABELS[d.reason]})` : d.kind === "doubt" ? "REPLY: question (doubt)" : "REPLY: reminder + proposal";
+      decisions[label] = (decisions[label] ?? 0) + 1;
       console.log(
         [
-          `· ${proposal.action.toUpperCase().padEnd(6)} "${excerpt}"`,
+          `· ${label} "${excerpt}"`,
           `    contact: ${c?.name ?? "-"}${c?.title ? `, ${c.title}` : ""} · email: ${c?.email ?? "MISSING"}${c?.emailSource ? ` (${c.emailSource})` : ""}`,
           `    company: ${proposal.company.name ?? "-"}${proposal.company.hubspotCompanyId ? " (HubSpot)" : " (new)"} · meeting: ${proposal.meetingDate ?? "-"}${proposal.meetingTime ? ` ${proposal.meetingTime}` : ""} · owner: ${proposal.owner?.name ?? "-"}`,
           `    source: ${proposal.origin ?? "MISSING"}${proposal.sourceDetail ? ` (${proposal.sourceDetail})` : ""} · kind: ${proposal.kind}${proposal.lead ? " · from inbound lead" : ""}${proposal.existingCard ? ` · open card: ${proposal.existingCard.name} (${proposal.existingCard.stageLabel ?? "?"})` : ""}`,
           proposal.missing.length ? `    missing: ${proposal.missing.join(", ")}` : null,
+          proposal.uncertain.length ? `    uncertain: ${proposal.uncertain.join(" | ")}` : null,
           proposal.warnings.length ? `    warnings: ${proposal.warnings.join(" | ")}` : null,
+          proposal.lookupFailed ? "    lookup failed" : null,
         ]
           .filter(Boolean)
           .join("\n"),
@@ -122,6 +130,7 @@ if (cmd === "replay") {
     }
   }
   console.log(`\n${announcements} announcement(s), ${withEmail} with an email found automatically.`);
+  for (const [label, n] of Object.entries(decisions)) console.log(`  ${n} × ${label}`);
 } else if (cmd === "simulate") {
   const text = opt("text");
   if (!text) throw new Error('--text "..." is required');
@@ -129,7 +138,9 @@ if (cmd === "replay") {
   const ts = (Date.now() / 1000).toFixed(6);
   const { row, extraction, proposal } = await analyzeOne(roster, { ts, user: poster ?? undefined, text });
   console.log("Extraction:", JSON.stringify(extraction, null, 1));
-  if (proposal) console.log(`\n--- Slack message ---\n${renderProposal(row, proposal, memberBySlackId(roster, poster)?.name ?? null)}`);
+  const d = replyDecision(extraction, proposal);
+  if (d.kind === "silent") console.log(`\n--- Decision: the bot stays silent (${SILENT_REASON_LABELS[d.reason]}${proposal?.existingCard ? `: ${proposal.existingCard.name}, on the ${proposal.existingCard.on}` : ""}) ---`);
+  else if (proposal) console.log(`\n--- Decision: ${d.kind === "doubt" ? "question (doubt)" : "reminder + proposal"} ---\n${renderProposal(row, proposal, memberBySlackId(roster, poster)?.name ?? null)}`);
 } else {
   console.log("Usage: replay [--days 30] [--limit 40] | simulate --text \"...\" [--poster U123]");
 }

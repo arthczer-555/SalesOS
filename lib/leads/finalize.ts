@@ -470,11 +470,12 @@ export function formatDueParis(d: Date): string {
 }
 
 /**
- * Corps de la tâche. La consigne de fin dépend du flux #1y-new-meetings : tant
- * qu'il n'est pas actif, le commercial crée lui-même la carte depuis la fiche
- * contact (sinon le Sales Coach ne la retrouve pas par le contact).
+ * Corps de la tâche. Consigne de fin (bonne pratique du 30/11) : le commercial
+ * crée lui-même la carte depuis la fiche contact, avec les champs obligatoires
+ * (sinon le Sales Coach ne la retrouve pas par le contact) ; CoachelloHQ
+ * l'annonce dans #1y-new-meetings.
  */
-function callTaskBody(input: FinalizeInput, meetingFlowOn: boolean, test: boolean): string {
+function callTaskBody(input: FinalizeInput, test: boolean): string {
   const excerpt = (input.leadText ?? "").replace(/\s+/g, " ").trim();
   return taskBodyHtml([
     test ? "TEST task created from the Lead Manager (Create as TEST). The real lead was not touched." : null,
@@ -487,9 +488,7 @@ function callTaskBody(input: FinalizeInput, meetingFlowOn: boolean, test: boolea
     excerpt ? `Lead message: ${excerpt.length > 600 ? `${excerpt.slice(0, 599)}…` : excerpt}` : null,
     input.slackPermalink ? { html: htmlLink(input.slackPermalink, "Lead in #1a-new-incoming-leads") } : null,
     { html: "" },
-    meetingFlowOn
-      ? "Once the meeting is booked, announce it in #1y-new-meetings: the card is created from there."
-      : "Once the meeting is booked, create the card from this contact in HubSpot (Prospection, R1 scheduled) with Source, Sale type and Forced move filled, and announce it in #1y-new-meetings.",
+    "Once the meeting is booked, create the card from this contact in HubSpot (Prospection › R1 scheduled) with the company, R1 date, owner, Source and Sale type. CoachelloHQ posts it in #1y-new-meetings.",
   ]);
 }
 
@@ -659,7 +658,7 @@ export async function finalizeLeadContactTask(input: FinalizeInput): Promise<Fin
   const dueAt = callTaskDueAt();
   const task = await createCallTask({
     subject: callTaskSubject(input),
-    bodyHtml: callTaskBody(input, settings.values.meeting_deal_creation === "on", false),
+    bodyHtml: callTaskBody(input, false),
     ownerId: input.owner.hubspotOwnerId,
     contactId,
     companyId,
@@ -731,7 +730,7 @@ export async function finalizeLeadContactTaskAsTest(input: FinalizeInput): Promi
   const dueAt = callTaskDueAt();
   const task = await createCallTask({
     subject: `TEST - ${callTaskSubject(input)}`,
-    bodyHtml: callTaskBody(input, settings.values.meeting_deal_creation === "on", true),
+    bodyHtml: callTaskBody(input, true),
     ownerId: testOwnerId,
     contactId: fixture.contactId,
     companyId: fixture.companyId,

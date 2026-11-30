@@ -1,7 +1,11 @@
 // Traitement de fond d'une annonce (fonction meeting-announcement-background).
 //
+// Depuis le 30/11, le commercial crée la carte lui-même dans HubSpot : le bot ne
+// répond que si l'annonce n'a pas de carte ou s'il doute (decision.ts), et se
+// tait sinon (carte ouverte, meeting partenaire ou client, bavardage, doublon).
+//
 // Sous un bail exclusif (une seule exécution à la fois par annonce) :
-// 1. analyse si l'annonce vient d'arriver (IA, enrichissement, message du bot) ;
+// 1. analyse si l'annonce vient d'arriver (IA, enrichissement, réponse éventuelle) ;
 // 2. événements en file, dans l'ordre des ts Slack (réactions, messages du fil,
 //    modification ou suppression de l'annonce) ;
 // 3. bail rendu, puis nouvelle vérification de la file (un événement a pu
@@ -10,10 +14,11 @@
 import { stripEmDashes } from "@/lib/no-em-dash";
 import { flowMode, testUserSlackId } from "./config";
 import { decide, refreshProposal, type DecideContext } from "./confirm";
+import { replyDecision, type SilentReason } from "./decision";
 import { buildProposal } from "./enrich";
 import { extractAnnouncement } from "./extract";
 import { announcementFiles, announcementText, contentHash, humanizeMentions, quickAnswer, type IncomingSlackMessage } from "./message";
-import { missingText, renderOutcome, renderProposal } from "./proposal";
+import { missingText, renderOutcome, renderProposal, renderSilentTestLine } from "./proposal";
 import { loadRoster, memberBySlackId, type TeamMember } from "./roster";
 import { botReplyInThread, botUserId, replyInThread, updateBotMessage } from "./slack-io";
 import { postMessage } from "@/lib/slack/api";
@@ -28,7 +33,7 @@ import {
   type AnnouncementEvent,
 } from "./store";
 import { interpretThreadMessage, mergeOverrides } from "./thread";
-import { FINAL_STATUSES, OPEN_STATUSES, type AnnouncementRow, type Proposal, type ThreadLogEntry } from "./types";
+import { FINAL_STATUSES, OPEN_STATUSES, type AnnouncementRow, type Extraction, type Proposal, type ThreadLogEntry } from "./types";
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const ADMIN_FORCE_NO_EMAIL = /\bcreate without (?:an )?email\b/i;
@@ -87,6 +92,52 @@ async function postProposal(row: AnnouncementRow, text: string): Promise<{ ts: s
   return { ts: posted.ts, threadTs: row.thread_ts };
 }
 
+/** Mode test : la décision silencieuse est montrée à la personne qui teste (jamais en vrai). */
+async function postSilentTestLine(row: AnnouncementRow, reason: SilentReason, proposal: Proposal, ctx: DecideContext): Promise<void> {
+  const text = renderSilentTestLine(row, reason, proposal, posterName(row, ctx.roster));
+  const inThread = row.source_kind === "dm_test" && !row.thread_ts.startsWith("pending:");
+  await postMessage({ channel: row.thread_channel, ...(inThread ? { thread_ts: row.thread_ts } : {}), text }).catch(() => null);
+}
+
+/**
+ * Proposition, décision du bot, puis réponse dans le fil seulement s'il n'y a
+ * pas de carte (rappel + proposition) ou en cas de doute. Silence sinon : la
+ * ligne garde la carte trouvée (lien sûr si elle est sur le contact).
+ */
+async function decideAndReply(row: AnnouncementRow, extraction: Extraction, ctx: DecideContext): Promise<AnnouncementRow> {
+  const withExtraction = { ...row, extraction };
+  const proposal = await buildProposal(withExtraction, extraction, { roster: ctx.roster, testMode: row.mode === "test", testUserSlackId: ctx.testUserSlackId });
+  const decision = replyDecision(extraction, proposal);
+  const base: Partial<AnnouncementRow> = {
+    proposal,
+    proposal_version: proposal.version,
+    meeting_date: proposal.meetingDate,
+    owner_user_id: proposal.owner?.userId ?? null,
+    owner_hubspot_id: proposal.owner?.hubspotOwnerId ?? null,
+    hubspot_company_id: proposal.company.hubspotCompanyId,
+    lead_id: proposal.lead?.id ?? null,
+    contact_emails: proposal.contacts.map((c) => c.email).filter((e): e is string => !!e),
+    hubspot_contact_ids: proposal.contacts.map((c) => c.hubspotContactId).filter((id): id is string => !!id),
+  };
+
+  if (decision.kind === "silent") {
+    const patch: Partial<AnnouncementRow> = { ...base, status: decision.status };
+    if (decision.status === "linked" && proposal.existingCard) {
+      Object.assign(patch, { hubspot_deal_id: proposal.existingCard.id, deal_link_origin: "linked", decided_at: new Date().toISOString() });
+    }
+    await patchAnnouncement(row.id, patch);
+    const next = { ...withExtraction, ...patch } as AnnouncementRow;
+    if (row.mode === "test") await postSilentTestLine(next, decision.reason, proposal, ctx);
+    return next;
+  }
+
+  const draft = { ...withExtraction, ...base, status: decision.status } as AnnouncementRow;
+  const posted = await postProposal(draft, renderProposal(draft, proposal, posterName(row, ctx.roster)));
+  const patch: Partial<AnnouncementRow> = { ...base, status: decision.status, bot_message_ts: posted.ts, thread_ts: posted.threadTs };
+  await patchAnnouncement(row.id, patch);
+  return { ...draft, ...patch } as AnnouncementRow;
+}
+
 async function analyze(row: AnnouncementRow, ctx: DecideContext): Promise<AnnouncementRow> {
   await patchAnnouncement(row.id, { status: "analyzing", attempts: (row.attempts ?? 0) + 1 });
   const text = humanizeMentions(row.text ?? "", namesMap(ctx.roster));
@@ -110,25 +161,7 @@ async function analyze(row: AnnouncementRow, ctx: DecideContext): Promise<Announ
     return { ...withExtraction, status: "ignored" };
   }
 
-  const proposal = await buildProposal(withExtraction, extraction, { roster: ctx.roster, testMode: row.mode === "test", testUserSlackId: ctx.testUserSlackId });
-  const status = proposal.duplicateOf ? "duplicate" : proposal.action === "link" ? "existing_card" : "proposed";
-  const draft = { ...withExtraction, proposal, status } as AnnouncementRow;
-  const posted = await postProposal(draft, renderProposal(draft, proposal, posterName(row, ctx.roster)));
-  const patch: Partial<AnnouncementRow> = {
-    status,
-    proposal,
-    proposal_version: proposal.version,
-    bot_message_ts: posted.ts,
-    thread_ts: posted.threadTs,
-    meeting_date: proposal.meetingDate,
-    owner_user_id: proposal.owner?.userId ?? null,
-    owner_hubspot_id: proposal.owner?.hubspotOwnerId ?? null,
-    hubspot_company_id: proposal.company.hubspotCompanyId,
-    lead_id: proposal.lead?.id ?? null,
-    contact_emails: proposal.contacts.map((c) => c.email).filter((e): e is string => !!e),
-  };
-  await patchAnnouncement(row.id, patch);
-  return { ...draft, ...patch } as AnnouncementRow;
+  return decideAndReply(withExtraction, extraction, ctx);
 }
 
 // ── 2. Événements ──────────────────────────────────────────────────────────
@@ -143,6 +176,8 @@ async function handleThreadMessage(row: AnnouncementRow, ev: AnnouncementEvent, 
   const user = ev.slack_user_id;
   const text = String((ev.payload?.text as string | undefined) ?? "").trim();
   if (!user || !text) return "ignored: empty";
+  // Le bot s'est tu sur cette annonce : la conversation du fil est entre collègues.
+  if (!row.bot_message_ts) return "ignored: the bot stayed silent on this announcement";
   const author = memberBySlackId(ctx.roster, user);
   const allowed = !!row.proposal?.allowedSlackUserIds.includes(user);
   const baseEntry = { ts: ev.slack_ts ?? "", user: author?.name ?? user, text: text.slice(0, 1000), allowed };
@@ -255,9 +290,17 @@ async function handleEdited(row: AnnouncementRow, ev: AnnouncementEvent, ctx: De
   const text2 = humanizeMentions(text, namesMap(ctx.roster));
   const extraction = await extractAnnouncement({ text: text2, files, slackTs: row.slack_ts, posterName: posterName(row, ctx.roster), posterSlackId: row.posted_by_slack_id, roster: ctx.roster });
   await patchAnnouncement(row.id, { extraction });
-  if (!row.bot_message_ts) return "edited before the proposal";
+  if (!fresh.bot_message_ts) {
+    // Annonce où le bot s'était tu : relue, il ne parle que si la décision devient "pas de carte" ou "doute".
+    if (!extraction.is_announcement) {
+      await patchAnnouncement(row.id, { status: "ignored" });
+      return "edited: no longer an announcement";
+    }
+    const next = await decideAndReply({ ...fresh, extraction }, extraction, ctx);
+    return `edited: ${next.status}`;
+  }
+  // Le message du bot est mis à jour sur place, sans réponse en plus.
   await refreshProposal({ ...fresh, extraction }, ctx);
-  await replyInThread(fresh, "Updated from your edit of the post.");
   return "edited: proposal refreshed";
 }
 

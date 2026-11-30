@@ -1,5 +1,6 @@
 import type { Config } from "@netlify/functions";
 import { runMaintenance } from "../../lib/meetings/maintenance";
+import { hasStaleDealPosts } from "../../lib/meetings/new-cards/store";
 
 /**
  * Flux #1y-new-meetings, toutes les 15 min : relance des annonces bloquées,
@@ -23,9 +24,23 @@ export default async () => {
   };
   try {
     const res = await runMaintenance(dispatch);
-    if (res.redispatched || res.reminded || res.expired || res.gaveUp) console.log("[meeting-announcements]", JSON.stringify(res));
+    if (res.redispatched || res.reminded || res.expired || res.gaveUp || res.closed) console.log("[meeting-announcements]", JSON.stringify(res));
   } catch (e) {
     console.error("[meeting-announcements] failed:", e instanceof Error ? e.message : e);
+  }
+  // Cartes créées dans HubSpot restées en file (envoi au traitement perdu, échec) : relancées sans attente.
+  try {
+    if (await hasStaleDealPosts(3 * 60_000)) {
+      await fetch(`${siteUrl}/.netlify/functions/deal-created-background`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-internal-secret": secret },
+        body: JSON.stringify({ waitMs: 0 }),
+        signal: AbortSignal.timeout(3000),
+      }).catch(() => null);
+      console.log("[meeting-announcements] new HubSpot cards re-dispatched");
+    }
+  } catch (e) {
+    console.error("[meeting-announcements] new cards sweep failed:", e instanceof Error ? e.message : e);
   }
 };
 

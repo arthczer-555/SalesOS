@@ -182,6 +182,10 @@ export interface CreateProspectionDealInput {
   saleType?: SaleType;
   contactId?: string | null;
   companyId?: string | null;
+  /** Date et heure du R1 (ISO), propriété r1_date exigée par HubSpot à la création en R1 scheduled. */
+  r1Date?: string | null;
+  /** Owner HubSpot qui a pris le rendez-vous (booked_by). Ignoré s'il n'est pas une option de la propriété. */
+  bookedBy?: string | null;
   /** Carte de test : nom préfixé "TEST - ", autorisée quel que soit le réglage de création. */
   isTest: boolean;
   triggeredBy: WriteTrigger;
@@ -193,6 +197,22 @@ export interface CreateProspectionDealInput {
    * interrompue par un plantage) est refusée, jamais relancée seule.
    */
   dedupeKey?: string | null;
+}
+
+let bookedByOptions: { at: number; values: Set<string> } | null = null;
+
+/** booked_by est une liste d'owners : une valeur hors liste ferait refuser toute la création par HubSpot. */
+async function isBookedByOption(ownerId: string): Promise<boolean> {
+  try {
+    if (!bookedByOptions || Date.now() - bookedByOptions.at > 600_000) {
+      const prop = await hubspotFetch<{ options?: { value: string }[] }>("/crm/v3/properties/deals/booked_by");
+      bookedByOptions = { at: Date.now(), values: new Set((prop.options ?? []).map((o) => String(o.value))) };
+    }
+    return bookedByOptions.values.has(String(ownerId));
+  } catch (e) {
+    console.warn("[deal-writes] booked_by options unreadable, field left empty:", errMsg(e));
+    return false;
+  }
 }
 
 // Types d'association HUBSPOT_DEFINED : deal -> contact = 3, deal -> company (primaire) = 5.
@@ -268,6 +288,9 @@ export async function createProspectionDeal(
   };
   if (offers.length) properties.type_offre = offerTypesToHubspot(offers);
   if (partner) properties.referring_partner = partner;
+  // Champs que HubSpot exige depuis le 30/11 quand le commercial crée la carte lui-même.
+  if (input.r1Date && !Number.isNaN(Date.parse(input.r1Date))) properties.r1_date = new Date(input.r1Date).toISOString();
+  if (input.bookedBy && (await isBookedByOption(input.bookedBy))) properties.booked_by = input.bookedBy;
 
   const associations: { to: { id: string }; types: { associationCategory: "HUBSPOT_DEFINED"; associationTypeId: number }[] }[] = [];
   if (input.contactId) associations.push({ to: { id: input.contactId }, types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: ASSOC_DEAL_TO_CONTACT }] });

@@ -24,7 +24,7 @@ export const CUTOVER_SETTINGS = {
     default: "legacy",
     live: ["prospection", "contact_task"],
     description:
-      "What lead validation creates. legacy = old path (Sales pipeline deal), contact_task = the contact and a call task for the owner, no card (cards come from #1y-new-meetings), prospection = a Prospection / R1 scheduled card (fallback), frozen = Validate disabled. An unknown stored value reads as frozen.",
+      "What lead validation creates. legacy = old path (Sales pipeline deal), contact_task = the contact and a call task for the owner, no card (the salesperson creates the card in HubSpot once the meeting is booked), prospection = a Prospection / R1 scheduled card (fallback), frozen = Validate disabled. An unknown stored value reads as frozen.",
   },
   contact_lifecycle_write: {
     values: ["legacy", "off"],
@@ -121,7 +121,14 @@ export const CUTOVER_SETTINGS = {
     default: "off",
     live: ["on"],
     description:
-      "Card creation from #1y-new-meetings announcements (bot reply in the thread, check mark to create). test = everything happens in Arthur's DM with the bot and only TEST cards are created.",
+      "Safety net in #1y-new-meetings (since 30/11 the salesperson creates the card in HubSpot): the bot replies to an announcement only when the meeting has no open card (reminder + offer to create it with a check mark) or when it is unsure, and stays silent otherwise. test = everything happens in Arthur's DM with the bot and only TEST cards are created.",
+  },
+  deal_created_post: {
+    values: ["off", "test", "on"],
+    default: "off",
+    live: ["on"],
+    description:
+      "Slack post for each Prospection card created by hand in HubSpot (webhook deal.creation): contact, company, R1 date, owner, Source, Sale type, created by, missing fields. test = posts go to Arthur's DM, on = #1y-new-meetings. TEST and DEMO cards always go to Arthur's DM.",
   },
 } as const;
 

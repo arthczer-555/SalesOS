@@ -1,7 +1,8 @@
-// Décision sur une annonce : ✅ (créer la carte, ou relier le meeting à la carte
-// ouverte) ou ❌. Les personnes autorisées et les cartes ouvertes sont relues au
-// moment de décider. Mode test : carte "TEST - " sur le contact de test, jamais
-// d'écriture sur un vrai contact ni une vraie carte.
+// Décision sur une annonce : ✅ (créer la carte, ou confirmer que le meeting va
+// sur la carte ouverte quand le bot doutait) ou ❌. Les personnes autorisées et
+// les cartes ouvertes sont relues au moment de décider. Mode test : carte
+// "TEST - " sur le contact de test, jamais d'écriture sur un vrai contact ni une
+// vraie carte.
 
 import { createCompany, hubspotAssociate, hubspotFetch } from "@/lib/hubspot";
 import { findOrCreateHubspotContact } from "@/lib/hubspot-contacts";
@@ -12,12 +13,13 @@ import { associateTaskToDeal, completeTask } from "@/lib/hubspot/task-writes";
 import { TEST_FIXTURES, ensureTestFixture } from "@/lib/hubspot/test-fixtures";
 import { linkLeadToDeal } from "@/lib/leads/link-deal";
 import { attachDealToRecentRecordings } from "@/lib/sales-coach/attach-deal";
+import { replyDecision } from "./decision";
 import { buildProposal } from "./enrich";
-import { missingText, renderOutcome, renderProposal } from "./proposal";
+import { meetingDateTimeIso, missingText, renderOutcome, renderProposal } from "./proposal";
 import { memberBySlackId, type TeamMember } from "./roster";
 import { patchAnnouncement, transitionStatus } from "./store";
 import { replyInThread, updateBotMessage } from "./slack-io";
-import { FINAL_STATUSES, OPEN_STATUSES, type AnnouncementRow, type Proposal } from "./types";
+import { FINAL_STATUSES, OPEN_STATUSES, type AnnouncementRow, type AnnouncementStatus, type Proposal } from "./types";
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -36,10 +38,19 @@ function splitName(full: string | null): { firstName: string | null; lastName: s
 
 const posterName = (row: AnnouncementRow, roster: TeamMember[]) => memberBySlackId(roster, row.posted_by_slack_id)?.name ?? null;
 
-/** Relit la proposition (cartes ouvertes, lead, owner) et met le message du bot à jour. */
+/** États qu'une relecture peut faire évoluer (rien après une décision). */
+const REFRESHABLE: readonly AnnouncementStatus[] = ["proposed", "awaiting_info", "existing_card", "failed"];
+
+/**
+ * Relit la proposition (cartes ouvertes, lead, owner) et met le message du bot
+ * à jour. Une carte apparue entre-temps (créée à la main dans HubSpot) clôt la
+ * proposition : lien sûr si elle est sur le contact, question si le bot doute.
+ * "new card" dans le fil repasse en proposition.
+ */
 export async function refreshProposal(row: AnnouncementRow, ctx: DecideContext): Promise<{ row: AnnouncementRow; proposal: Proposal }> {
   if (!row.extraction) throw new Error("announcement not analyzed yet");
   const proposal = await buildProposal(row, row.extraction, { roster: ctx.roster, testMode: row.mode === "test", testUserSlackId: ctx.testUserSlackId });
+  const decision = replyDecision(row.extraction, proposal);
   const patch: Partial<AnnouncementRow> = {
     proposal,
     proposal_version: proposal.version,
@@ -49,14 +60,19 @@ export async function refreshProposal(row: AnnouncementRow, ctx: DecideContext):
     hubspot_company_id: proposal.company.hubspotCompanyId,
     lead_id: proposal.lead?.id ?? null,
   };
-  // Carte ouverte trouvée : on la signale sans rien demander. "new card" dans le fil repasse en proposition.
-  if (["proposed", "awaiting_info", "existing_card"].includes(row.status)) {
-    if (proposal.action === "link") patch.status = "existing_card";
-    else if (row.status === "existing_card") patch.status = "proposed";
+  if (REFRESHABLE.includes(row.status)) {
+    if (decision.kind === "no_card") {
+      if (row.status === "existing_card") patch.status = "proposed";
+    } else if (decision.kind === "doubt") {
+      patch.status = "existing_card";
+    } else if (decision.kind === "silent" && decision.reason === "open_card" && proposal.existingCard) {
+      patch.status = decision.status;
+      if (decision.status === "linked") Object.assign(patch, { hubspot_deal_id: proposal.existingCard.id, deal_link_origin: "linked", decided_at: new Date().toISOString() });
+    }
   }
   await patchAnnouncement(row.id, patch);
   const next = { ...row, ...patch } as AnnouncementRow;
-  if (!FINAL_STATUSES.has(next.status)) await updateBotMessage(next, renderProposal(next, proposal, posterName(next, ctx.roster)));
+  if (next.bot_message_ts && (!FINAL_STATUSES.has(next.status) || patch.status === "linked")) await updateBotMessage(next, renderProposal(next, proposal, posterName(next, ctx.roster)));
   return { row: next, proposal };
 }
 
@@ -90,12 +106,22 @@ export async function decide(row: AnnouncementRow, answer: "yes" | "no", actorSl
     return "refused: no card proposed";
   }
   if (proposal.action === "link") {
-    await replyInThread(fresh, `Nothing to create: the card ${proposal.existingCard?.name ?? ""} is already open. Separate project? Reply "new card".`);
-    return "refused: card already open";
+    // Carte ouverte : le ✅ confirme que le meeting va sur elle (réponse à la question du bot).
+    const card = proposal.existingCard;
+    if (!card) return "ignored: no open card";
+    const done = await transitionStatus(fresh.id, ["existing_card", ...OPEN_STATUSES], "linked", {
+      hubspot_deal_id: card.id,
+      deal_link_origin: "linked",
+      decided_by: actorSlackId,
+      decided_at: new Date().toISOString(),
+    });
+    if (!done) return fresh.status === "linked" ? "linked: card already open" : "ignored: not open";
+    await updateBotMessage(done, renderOutcome(proposal, { kind: "linked", dealId: card.id, dealName: card.name, actor: actorSlackId, test: fresh.mode === "test" }));
+    return `linked ${card.id}`;
   }
   if (proposal.missing.length) {
     await patchAnnouncement(fresh.id, { status: "awaiting_info", confirm_intent_by: actorSlackId, confirm_intent_at: new Date().toISOString() });
-    await replyInThread(fresh, `Got your ✅. Missing: ${missingText(proposal.missing)}. Reply here with it and the card is created.`);
+    await replyInThread(fresh, `Got your ✅. Missing: ${missingText(proposal.missing)}. Reply here with it and I'll create the card.`);
     return `awaiting_info: ${proposal.missing.join(", ")}`;
   }
 
@@ -128,6 +154,8 @@ async function executeTest(row: AnnouncementRow, p: Proposal, actor: string, ctx
     saleType: p.saleType,
     contactId: fixture.contactId,
     companyId: fixture.companyId,
+    r1Date: meetingDateTimeIso(p.meetingDate, p.meetingTime),
+    bookedBy: tester.hubspotOwnerId,
     isTest: true,
     triggeredBy: "meeting_announcement",
     actor,
@@ -208,6 +236,9 @@ async function executeLive(row: AnnouncementRow, p: Proposal, actor: string, ctx
       saleType: p.saleType,
       contactId: contactIds[0] ?? null,
       companyId,
+      r1Date: meetingDateTimeIso(p.meetingDate, p.meetingTime),
+      // Qui a pris le rendez-vous : l'auteur de l'annonce, sinon l'owner de la carte.
+      bookedBy: memberBySlackId(ctx.roster, row.posted_by_slack_id)?.hubspotOwnerId ?? ownerId,
       isTest: false,
       triggeredBy: "meeting_announcement",
       actor,

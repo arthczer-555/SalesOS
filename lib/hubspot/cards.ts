@@ -6,7 +6,7 @@
 // d'être créée.
 
 import { hubspotFetch } from "@/lib/hubspot";
-import { isClosedStage, isSalesMotionPipeline } from "./pipeline-model";
+import { CLOSED_STAGE_IDS, SALES_MOTION_PIPELINE_IDS, isClosedStage, isSalesMotionPipeline } from "./pipeline-model";
 
 export interface DealLite {
   id: string;
@@ -15,6 +15,21 @@ export interface DealLite {
   dealstage: string;
   wonFlag: boolean;
   lastModified: string;
+  ownerId: string | null;
+}
+
+const LITE_PROPS = ["dealname", "pipeline", "dealstage", "hs_is_closed_won", "hs_lastmodifieddate", "hubspot_owner_id"];
+
+function toDealLite(d: { id: string; properties: Record<string, string | null> }): DealLite {
+  return {
+    id: String(d.id),
+    dealname: d.properties.dealname ?? "",
+    pipeline: d.properties.pipeline ?? "",
+    dealstage: d.properties.dealstage ?? "",
+    wonFlag: d.properties.hs_is_closed_won === "true",
+    lastModified: d.properties.hs_lastmodifieddate ?? "",
+    ownerId: d.properties.hubspot_owner_id ?? null,
+  };
 }
 
 /** Lecture groupée (100 au plus, plafond de l'API batch). */
@@ -24,16 +39,47 @@ export async function readDealsLite(ids: string[]): Promise<DealLite[]> {
   const res = await hubspotFetch<{ results?: { id: string; properties: Record<string, string | null> }[] }>(
     "/crm/v3/objects/deals/batch/read",
     "POST",
-    { inputs: unique.map((id) => ({ id })), properties: ["dealname", "pipeline", "dealstage", "hs_is_closed_won", "hs_lastmodifieddate"] },
+    { inputs: unique.map((id) => ({ id })), properties: LITE_PROPS },
   );
-  return (res.results ?? []).map((d) => ({
-    id: String(d.id),
-    dealname: d.properties.dealname ?? "",
-    pipeline: d.properties.pipeline ?? "",
-    dealstage: d.properties.dealstage ?? "",
-    wonFlag: d.properties.hs_is_closed_won === "true",
-    lastModified: d.properties.hs_lastmodifieddate ?? "",
-  }));
+  return (res.results ?? []).map(toDealLite);
+}
+
+let openCardsCache: { at: number; deals: DealLite[] } | null = null;
+
+/**
+ * Toutes les cartes ouvertes (Prospection et Sales), lues par la recherche et
+ * gardées 10 min. Sert à retrouver une carte par un nom approchant quand ni le
+ * contact ni la société ne la portent (faute de frappe dans l'annonce, carte
+ * créée sans société). Une carte toute neuve peut manquer à l'index de
+ * recherche : elle est trouvée par les associations (fonctions ci-dessous).
+ */
+export async function listOpenCards(): Promise<DealLite[]> {
+  if (openCardsCache && Date.now() - openCardsCache.at < 600_000) return openCardsCache.deals;
+  type SearchPage = { results?: { id: string; properties: Record<string, string | null> }[]; paging?: { next?: { after?: string } } };
+  const deals: DealLite[] = [];
+  let after: string | undefined;
+  for (let page = 0; page < 20; page++) {
+    const res = await hubspotFetch<SearchPage>("/crm/v3/objects/deals/search", "POST", {
+      filterGroups: [
+        {
+          filters: [
+            { propertyName: "pipeline", operator: "IN", values: [...SALES_MOTION_PIPELINE_IDS] },
+            { propertyName: "dealstage", operator: "NOT_IN", values: [...CLOSED_STAGE_IDS] },
+          ],
+        },
+      ],
+      properties: LITE_PROPS,
+      sorts: [{ propertyName: "hs_lastmodifieddate", direction: "DESCENDING" }],
+      limit: 100,
+      ...(after ? { after } : {}),
+    });
+    deals.push(...(res.results ?? []).map(toDealLite));
+    after = res.paging?.next?.after;
+    if (!after) break;
+  }
+  const open = deals.filter((d) => isOpenSalesMotion(d));
+  openCardsCache = { at: Date.now(), deals: open };
+  return open;
 }
 
 /** Carte ouverte d'un pipeline de vente (Prospection ou Sales). */

@@ -6,6 +6,8 @@ import { triggerPrepareMeetings } from "@/lib/clients/trigger-prepare";
 import { decideAutoEnrich } from "@/lib/clients/auto-enrich";
 import { findMergedDealIds } from "@/lib/clients/merge";
 import { STAGES } from "@/lib/hubspot/pipeline-model";
+import { loadCutoverState } from "@/lib/hubspot/cutover";
+import { enqueueDealCreations } from "@/lib/meetings/new-cards/store";
 
 // Étapes gagnées des trois pipelines (closedwon, "Renouvelé" du pipeline
 // Customer Success). Tri par identifiant AVANT tout appel HubSpot : le 30/11,
@@ -77,7 +79,54 @@ type HubspotWebhookEvent = {
   objectId?: number | string;
   propertyName?: string;
   propertyValue?: string;
+  occurredAt?: number;
 };
+
+/**
+ * Cartes créées (deal.creation, bonne pratique du 30/11 : le commercial crée la
+ * carte lui-même) : mises en file pour le message #1y-new-meetings, puis un seul
+ * appel au traitement de fond. Aucune lecture HubSpot ici (5 s pour répondre).
+ * Réglage deal_created_post à off, ou illisible : rien.
+ */
+async function queueDealCreations(events: HubspotWebhookEvent[], origin: string): Promise<Record<string, unknown>> {
+  try {
+    const mode = (await loadCutoverState()).values.deal_created_post;
+    if (mode === "off") return { ignored: "deal_created_post = off" };
+    const byDeal = new Map<string, number | null>();
+    for (const e of events) byDeal.set(String(e.objectId), typeof e.occurredAt === "number" ? e.occurredAt : null);
+    const queued = await enqueueDealCreations([...byDeal].map(([dealId, occurredAt]) => ({ dealId, occurredAt })));
+    if (queued) await dispatchDealPosts(origin);
+    return { received: byDeal.size, queued };
+  } catch (e) {
+    console.error("[hubspot-closed-won] deal.creation not queued:", e instanceof Error ? e.message : e);
+    return { error: "deal.creation not queued" };
+  }
+}
+
+async function dispatchDealPosts(origin: string): Promise<void> {
+  const isNetlifyEnv = !!(process.env.NETLIFY || process.env.URL || process.env.DEPLOY_URL);
+  if (!isNetlifyEnv || process.env.NODE_ENV === "development") {
+    const { drainDealPosts } = await import("@/lib/meetings/new-cards/process");
+    await drainDealPosts({ siteOrigin: origin }).catch((e) => console.error("[hubspot-closed-won] local drain failed:", e instanceof Error ? e.message : e));
+    return;
+  }
+  const internalSecret = process.env.INTERNAL_SECRET;
+  if (!internalSecret) {
+    console.error("[hubspot-closed-won] INTERNAL_SECRET missing: new cards not posted");
+    return;
+  }
+  try {
+    await fetch(`${origin}/.netlify/functions/deal-created-background`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-internal-secret": internalSecret },
+      body: JSON.stringify({}),
+      signal: AbortSignal.timeout(2000),
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (!msg.includes("aborted") && !msg.includes("timeout")) console.error("[hubspot-closed-won] deal-created dispatch failed:", msg);
+  }
+}
 
 type DealInfo = {
   id: string;
@@ -170,6 +219,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `bad JSON: ${e instanceof Error ? e.message : e}` }, { status: 400 });
   }
 
+  const creationEvents = events.filter((e) => e.subscriptionType === "deal.creation" && !!e.objectId);
+  const creations = creationEvents.length ? await queueDealCreations(creationEvents, req.nextUrl.origin) : null;
+
   const dealIds = Array.from(
     new Set(
       events
@@ -186,7 +238,7 @@ export async function POST(req: NextRequest) {
   );
 
   if (dealIds.length === 0) {
-    return NextResponse.json({ ok: true, ignored: "no move into a won stage in payload" });
+    return NextResponse.json({ ok: true, ignored: "no move into a won stage in payload", ...(creations ? { creations } : {}) });
   }
 
   // Pour chaque deal candidat : fetch HubSpot (les payloads webhook ne disent
@@ -285,5 +337,5 @@ export async function POST(req: NextRequest) {
   // 202 : on accuse réception côté HubSpot. La découverte des meetings + le DM
   // Slack tournent en background ; l'enrichissement ne démarrera qu'après
   // confirmation humaine. HubSpot considère le webhook livré tant qu'on répond 2xx.
-  return NextResponse.json({ ok: true, processed }, { status: 202 });
+  return NextResponse.json({ ok: true, processed, ...(creations ? { creations } : {}) }, { status: 202 });
 }
