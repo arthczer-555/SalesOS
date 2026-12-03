@@ -5,6 +5,7 @@
  * préfixe), au lieu d'être noyées dans un guide monolithique.
  */
 
+import { isSalesOsNote } from "@/lib/hubspot/salesos-notes";
 import type Anthropic from "@anthropic-ai/sdk";
 import { dealNameSearchFilters } from "@/lib/hubspot";
 import { isLostStage, isWonDealById, pipelineKeyOf } from "@/lib/hubspot/pipeline-model";
@@ -361,6 +362,8 @@ const module_: ToolModule = {
         return {
           date,
           note: p.hs_note_body ? trunc(p.hs_note_body) : undefined,
+          // Récap automatique : pas un échange avec le prospect.
+          ...(isSalesOsNote(p.hs_note_body) ? { written_by: "CoachelloHQ (automatic recap, not an exchange with the prospect)" } : {}),
           subject: p.hs_email_subject,
           text: p.hs_email_text ? trunc(p.hs_email_text) : undefined,
           direction: p.hs_email_direction,

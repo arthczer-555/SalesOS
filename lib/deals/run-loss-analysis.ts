@@ -4,6 +4,7 @@ import { logUsage } from "../log-usage";
 import { NO_EM_DASH_RULE, stripEmDashes } from "@/lib/no-em-dash";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { hubspotFetch, stripHtml } from "@/lib/hubspot";
+import { isSalesOsNote } from "@/lib/hubspot/salesos-notes";
 import { withForcedTool } from "@/lib/models/compat";
 import { getModelPreference } from "@/lib/models/get-model-preference";
 import { fetchDealCompany, fetchDealSlackMentions, fetchSalesCoachRecaps, slackDay } from "./context-sources";
@@ -337,7 +338,7 @@ export async function prepareLossAnalysis(dealId: string): Promise<PreparedLossA
   for (const row of rowsOf(notesRes)) {
     const np = row.properties ?? {};
     const ts = np.hs_timestamp ? Date.parse(np.hs_timestamp) : NaN;
-    if (Number.isNaN(ts)) continue;
+    if (Number.isNaN(ts) || isSalesOsNote(np.hs_note_body)) continue;
     items.push({ ts, kind: "other", head: "NOTE", body: stripHtml(np.hs_note_body ?? "") });
   }
   items.sort((a, b) => a.ts - b.ts);

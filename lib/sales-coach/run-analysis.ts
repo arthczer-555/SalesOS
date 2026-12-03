@@ -1,4 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import { extractCallFacts, loadSpeakerContext, type CallFacts } from "./call-facts";
+import { externalSpoke, parseTurns } from "./call-facts-check";
+import { publishClientCall, updatedFieldLabels } from "./call-publish";
 import { runCardFlowAfterAnalysis } from "./card-flow";
 import { db } from "../db";
 import { logUsage } from "../log-usage";
@@ -147,7 +150,7 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
   const { data: row, error: rowErr } = await db
     .from("sales_coach_analyses")
     .select(
-      "id, status, updated_at, user_id, meeting_title, meeting_started_at, hubspot_deal_id, hubspot_company_id, company_snapshot, claap_recording_id, recorder_email",
+      "id, status, updated_at, user_id, meeting_title, meeting_started_at, hubspot_deal_id, hubspot_company_id, company_snapshot, claap_recording_id, recorder_email, internal_emails, participants",
     )
     .eq("id", id)
     .single();
@@ -386,6 +389,23 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
     let scoreGlobal: number | null = null;
     let recap: MeetingRecap | null = null;
 
+    // Faits donnés par l'interlocuteur (champs HubSpot et note après le call),
+    // lus en parallèle du coaching. Ne lève jamais. Client : pas de champ.
+    const callFactsP: Promise<CallFacts> = extractCallFacts({
+      transcript: transcriptForClaude,
+      withFields: audience === "prospect",
+      meetingTitle: row.meeting_title,
+      meetingStartedAt: row.meeting_started_at,
+      previousContext: audience === "prospect" ? renderPriorAnalyses(priorAnalyses) : "Compte client.",
+      speakers: {
+        recorderEmail: row.recorder_email,
+        internalEmails: row.internal_emails as string[] | null,
+        participants: row.participants as { name?: string | null; email?: string | null }[] | null,
+      },
+      userId: row.user_id,
+      lang: outputLang,
+    });
+
     if (audience === "prospect") {
       const scoreBlock = dealScoreSummary
         ? `\n## Score IA du deal : ${dealScoreSummary.total ?? "?"}/100${dealScoreSummary.reasoning ? `\nReasoning : ${dealScoreSummary.reasoning}` : ""}${dealScoreSummary.next_action ? `\nNext action suggérée : ${dealScoreSummary.next_action}` : ""}`
@@ -506,7 +526,23 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
     // Un meeting rattaché à un deal n'est plus "interne" — on le force en
     // "external" pour qu'il sorte du filtre de la liste Coaching.
     if (dealId) doneUpdate.meeting_type = "external";
+    const callFacts = await callFactsP;
     await db.from("sales_coach_analyses").update(doneUpdate).eq("id", id);
+    // Colonne de supabase/migrations/call_publish.sql, écriture tolérante (sans
+    // elle rien n'est publié dans HubSpot).
+    const { error: factsErr } = await db.from("sales_coach_analyses").update({ call_facts: callFacts }).eq("id", id);
+    if (factsErr) console.warn(`[sales-coach/analyze/${id}] call_facts not saved:`, factsErr.message);
+    let hubspotUpdated: string[] = [];
+
+    // Présence prouvée par la voix : un externe nommé a parlé dans le call. Écrit
+    // avant le parcours de la carte, qui s'en sert pour dire si elle est sûre.
+    try {
+      const speakers = await loadSpeakerContext({ recorderEmail: row.recorder_email, internalEmails: row.internal_emails as string[] | null, participants: row.participants as { name?: string | null; email?: string | null }[] | null });
+      const spoke = externalSpoke(parseTurns(transcriptForClaude), speakers);
+      await db.from("sales_coach_analyses").update({ presence_verdict: spoke ? "external" : "unsure" }).eq("id", id);
+    } catch (e) {
+      console.warn(`[sales-coach/analyze/${id}] presence not checked:`, e instanceof Error ? e.message : e);
+    }
 
     // Le meeting est maintenant `done` : on rescore le deal ET on persiste, pour
     // que KUNA, score BANT et Next move l'intègrent sans attendre un Rescore
@@ -526,7 +562,8 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
       // rapprochement est sûr ; sinon le score attend une confirmation (rien
       // n'est écrit sur le deal avant le ✅). Mode test par défaut : seules les
       // cartes "TEST - " sont écrites dans HubSpot.
-      const flow = await runCardFlowAfterAnalysis(id, fresh);
+      const flow = await runCardFlowAfterAnalysis(id, fresh, { previousTotal: previousBantTotal });
+      hubspotUpdated = updatedFieldLabels(flow.publish);
       console.log(`[sales-coach/analyze/${id}] card flow: ${flow.status}${flow.detail ? ` (${flow.detail})` : ""}`);
       // Score affiché en tête du récap : celui de ce call, même s'il attend une
       // confirmation (il est alors présenté comme proposé, rien n'est appliqué).
@@ -561,6 +598,12 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
       }
     }
 
+    // Call client : une note dans les activités de la carte client, si elle est sûre.
+    if (dealId && audience === "client") {
+      const published = await publishClientCall({ analysisId: id, via: "claap_call", actor: "sales_coach" });
+      console.log(`[sales-coach/analyze/${id}] client note: ${published.publish?.note ?? published.skipped ?? "?"}`);
+    }
+
     // Sales-coach Slack (DM coaching) - tire pour prospect ET client si
     // l'analyse a tourné. Le routing (mode test -> Arthur, mode prod -> deal
     // owner + participants) est géré dans sendSalesCoachSlack lui-même. On
@@ -588,7 +631,7 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
     // Meeting recap Slack — fires for both audiences. Routing/safety handled
     // inside (defaults to test mode via SLACK_MODE).
     if (recap) {
-      const recapSlackRes = await sendMeetingRecapSlack(db, id, { dealScore: recapScore }).catch((e) => ({
+      const recapSlackRes = await sendMeetingRecapSlack(db, id, { dealScore: recapScore, hubspotUpdated }).catch((e) => ({
         ok: false,
         error: e instanceof Error ? e.message : String(e),
       }));

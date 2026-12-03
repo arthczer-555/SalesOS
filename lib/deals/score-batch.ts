@@ -22,6 +22,7 @@
 
 import { db } from "@/lib/db";
 import { hubspotFetch } from "@/lib/hubspot";
+import { listWrites } from "@/lib/hubspot/write-log";
 import { logUsage } from "@/lib/log-usage";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { getModelPreference } from "@/lib/models/get-model-preference";
@@ -131,6 +132,25 @@ function ts(value: string | null | undefined): number {
   return Number.isFinite(t) ? t : NaN;
 }
 
+const OWN_NOTE_TOLERANCE_MS = 2 * 60_000;
+
+/** Instants des récaps de call publiés par CoachelloHQ, par deal (date de la note et date d'écriture). */
+async function ownNoteTimes(): Promise<Map<string, number[]>> {
+  const out = new Map<string, number[]>();
+  try {
+    const rows = await listWrites({ action: "call_note", sinceIso: new Date(Date.now() - 60 * 864e5).toISOString(), limit: 1000 });
+    for (const r of rows) {
+      const after = (r.after_value ?? {}) as { dealId?: string; at?: string };
+      if (r.status !== "done" || !after.dealId) continue;
+      out.set(after.dealId, [...(out.get(after.dealId) ?? []), ts(after.at), ts(r.created_at)].filter(Number.isFinite));
+    }
+  } catch (e) {
+    // Journal illisible : on rescore plutôt trop que pas assez.
+    console.warn("[score-batch] own notes unreadable:", e instanceof Error ? e.message : e);
+  }
+  return out;
+}
+
 /**
  * Deals à rescorer : ceux qui ont bougé depuis leur dernier score. Un call
  * Claap rescore déjà son deal ; le scoring de masse rattrape le reste (emails,
@@ -138,7 +158,8 @@ function ts(value: string | null | undefined): number {
  *   - never_scored : pas de score ou pas de KUNA ;
  *   - model_upgrade : score d'avant BANT sur une carte non synchronisée (une
  *     carte synchronisée garde son score jusqu'au prochain call) ;
- *   - new_activity : activité HubSpot (email, call, meeting, note) après le score ;
+ *   - new_activity : activité HubSpot (email, call, meeting, note) après le score,
+ *     hors récap publié par CoachelloHQ après un call (il vient de ce score) ;
  *   - stage_changed : étape changée après le score ;
  *   - stale : dernier score de plus de 30 jours.
  * Lecture de deal_scores en échec : on lève (sinon tout serait rescoré).
@@ -153,6 +174,8 @@ export async function selectDealsToRescore(opts: { forceAll?: boolean } = {}): P
     for (const r of data ?? []) rows.set(r.deal_id as string, r as never);
   }
 
+  const ownNotes = await ownNoteTimes();
+  const isOwnNote = (dealId: string, at: number) => (ownNotes.get(dealId) ?? []).some((t) => Math.abs(t - at) <= OWN_NOTE_TOLERANCE_MS);
   const reasons: Partial<Record<RescoreReason, number>> = {};
   const selected: string[] = [];
   const staleBefore = Date.now() - STALE_DAYS * 864e5;
@@ -163,7 +186,7 @@ export async function selectDealsToRescore(opts: { forceAll?: boolean } = {}): P
     if (opts.forceAll) reason = "forced";
     else if (!row || !Number.isFinite(scoredAt) || !sanitizeKuna(row.kuna)) reason = "never_scored";
     else if (typeof row.hubspot_score !== "number" && row.score_model !== SCORE_MODEL) reason = "model_upgrade";
-    else if (ts(d.properties.notes_last_updated) > scoredAt) reason = "new_activity";
+    else if (ts(d.properties.notes_last_updated) > scoredAt && !isOwnNote(d.id, ts(d.properties.notes_last_updated))) reason = "new_activity";
     else if (ts(d.properties.hs_v2_date_entered_current_stage) > scoredAt) reason = "stage_changed";
     else if (scoredAt < staleBefore) reason = "stale";
     else reason = "unchanged";

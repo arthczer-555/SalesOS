@@ -11,6 +11,7 @@ import {
   slackDay,
 } from "./context-sources";
 import { withForcedTool } from "@/lib/models/compat";
+import { isSalesOsNote } from "@/lib/hubspot/salesos-notes";
 
 const DEFAULT_ANALYZE_MODEL = "claude-sonnet-5-5";
 
@@ -247,7 +248,7 @@ export async function runDealAnalysis(dealId: string, userId: string | null): Pr
             const np = n.properties ?? {};
             const date = np.hs_timestamp ? new Date(np.hs_timestamp).toLocaleDateString("fr-FR") : "";
             const body = stripHtml(np.hs_note_body ?? "").slice(0, 3000);
-            return body ? `[NOTE ${date}] ${body}` : "";
+            return body && !isSalesOsNote(body) ? `[NOTE ${date}] ${body}` : "";
           })
           .filter(Boolean)
         : [];

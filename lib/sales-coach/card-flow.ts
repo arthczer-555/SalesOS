@@ -44,6 +44,7 @@ import {
 } from "@/lib/slack/confirmations";
 import { dmRecipient, lookupSlackIdByEmail } from "@/lib/slack/lookup";
 import { persistDealScore, SCORE_MODEL, type ScoreOneDealResult } from "@/lib/deal-scoring";
+import { publishSalesCall, updatedFieldLabels, type CallPublish } from "./call-publish";
 import { SURE_REASON_LABELS, evaluateSureMatch, isTestRecording, type SureReason } from "./deal-match";
 
 const appUrl = () => process.env.NEXT_PUBLIC_APP_URL || process.env.URL || "";
@@ -144,6 +145,8 @@ export interface CardFlowResult {
   moved?: boolean;
   scoreWritten?: boolean;
   reasons?: SureReason[];
+  /** Ce qui a été écrit sur la carte après ce call (champs, note). */
+  publish?: CallPublish | null;
 }
 
 /** Range le score du deal dans CoachelloHQ (deal_scores). Ne lève jamais. */
@@ -164,7 +167,11 @@ async function storeDealScore(dealId: string, result: ScoreOneDealResult | null)
  *    personne à qui la poser, envoi en échec) : score rangé comme avant la
  *    bascule, sans écriture HubSpot.
  */
-export async function runCardFlowAfterAnalysis(analysisId: string, scoreResult: ScoreOneDealResult | null): Promise<CardFlowResult> {
+export async function runCardFlowAfterAnalysis(
+  analysisId: string,
+  scoreResult: ScoreOneDealResult | null,
+  opts: { /** Score BANT avant ce call, pour la note. */ previousTotal?: number | null } = {},
+): Promise<CardFlowResult> {
   let dealIdForFallback: string | null = null;
   let handled = false;
   try {
@@ -194,6 +201,9 @@ export async function runCardFlowAfterAnalysis(analysisId: string, scoreResult: 
       presenceVerdict: row.presence_verdict ?? null,
       audience: row.audience,
       meetingKind: row.meeting_kind,
+      meetingTitle: row.meeting_title,
+      testReplay: isTestRecording(row.claap_recording_id),
+      inR1: deal.dealstage === STAGE_IDS.r1Scheduled,
     });
     const scoreTotal = scoreResult?.total;
     const score = typeof scoreTotal === "number" && Number.isFinite(scoreTotal) ? Math.round(scoreTotal) : null;
@@ -209,7 +219,9 @@ export async function runCardFlowAfterAnalysis(analysisId: string, scoreResult: 
         const owner = await slackIdForOwner(deal.ownerId);
         if (owner) await dmRecipient(owner, outcome.notify.join("\n")).catch((e) => console.warn("[card-flow] owner DM failed:", errMsg(e)));
       }
-      return { status: "sure", moved: outcome.moved, scoreWritten: outcome.scoreWritten };
+      // Champs donnés par le prospect et note dans les activités de la carte.
+      const published = await publishSalesCall({ analysisId: row.id, via: "claap_call", actor: "sales_coach", ...(opts.previousTotal !== undefined ? { previousTotal: opts.previousTotal } : {}) });
+      return { status: "sure", moved: outcome.moved, scoreWritten: outcome.scoreWritten, publish: published.publish };
     }
 
     // ── Rapprochement incertain : demande de confirmation ──
@@ -234,7 +246,7 @@ export async function runCardFlowAfterAnalysis(analysisId: string, scoreResult: 
 
     const reactions = settings.values.slack_confirm_reaction === "on";
     const link = analysisLink(row.id);
-    const question = kind === "r1_move" ? `*Was this the R1 for ${dealLink(deal)}?*` : `*Is this meeting about ${dealLink(deal)}?*`;
+    const question = kind === "r1_move" ? `*Was this the R1 for ${dealLink(deal)}?*` : `*Which deal is this meeting about?* Maybe ${dealLink(deal)}, but I am not sure at all.`;
     const effect =
       kind === "r1_move"
         ? `the card moves to Scoping (SQL)${score !== null ? ` and its score (${score}) is written to HubSpot` : ""}`
@@ -245,10 +257,10 @@ export async function runCardFlowAfterAnalysis(analysisId: string, scoreResult: 
       `:grey_question: ${question}`,
       `Meeting: ${meetingLine(row)}`,
       `Card: ${deal.dealname} (${stageName(deal)})`,
-      `Not sure because ${sure.reasons.map((r) => SURE_REASON_LABELS[r]).join("; ")}.`,
+      `Why I ask: ${sure.reasons.map((r) => SURE_REASON_LABELS[r]).join("; ")}.`,
       "Nothing is written to the deal until someone confirms.",
       reactions
-        ? `Add a ✅ to this message to confirm: ${effect}. Add a ❌ if it is not this deal.`
+        ? `Add a ✅ to this message to confirm: ${effect}. Add a ❌ if it is another deal, then pick it in CoachelloHQ.`
         : `Confirm in CoachelloHQ: ${effect}.`,
       link ? `<${link}|Open the meeting in CoachelloHQ>` : null,
     ].filter(Boolean) as string[];
@@ -412,13 +424,24 @@ export async function processCardConfirmation(input: ConfirmationAnswerInput): P
     }
     const outcome = await applyMoveAndScore({ deal, row: { ...analysis, deal_match_method: "confirmed" }, score, via: "confirmation", actor });
     await patchAnalysis(analysis.id, { stage_move_result: outcome.moveResult, ...(outcome.moved ? { stage_moved_at: new Date().toISOString() } : {}) });
-    const summary = outcome.lines.length ? outcome.lines.join("\n") : `:white_check_mark: Confirmed: the meeting stays linked to ${dealLink(deal)}. Nothing else to write.`;
+    const published = await publishSalesCall({ analysisId: analysis.id, via: "confirmation", actor });
+    const lines = [...outcome.lines, ...publishLines(published.publish)];
+    const summary = lines.length ? lines.join("\n") : `:white_check_mark: Confirmed: the meeting stays linked to ${dealLink(deal)}. Nothing else to write.`;
     await closeRequest(row.request_key, "done", { answer: "yes", answeredBy: actor, result: outcome, text: doneText(`:white_check_mark: Confirmed.\n${summary}`, who) });
     return { ok: true, message: summary };
   } catch (e) {
     await closeRequest(row.request_key, "failed", { text: `:warning: Confirmation failed: ${errMsg(e)}. Nothing may have been written, check the card.` });
     return { ok: false, message: errMsg(e) };
   }
+}
+
+/** Ce que la confirmation a écrit en plus du score : champs du deal, note. */
+function publishLines(publish: CallPublish | null): string[] {
+  const out: string[] = [];
+  const fields = updatedFieldLabels(publish);
+  if (fields.length) out.push(`:pencil2: HubSpot updated: ${fields.join(", ")}.`);
+  if (publish?.note === "posted" || publish?.note === "updated") out.push(`:memo: Recap ${publish.note} in the activities of the deal.`);
+  return out;
 }
 
 async function answerWithoutRequest(analysisId: string, answer: "yes" | "no", actor: string | null): Promise<ConfirmationAnswerResult> {
@@ -441,7 +464,8 @@ async function answerWithoutRequest(analysisId: string, answer: "yes" | "no", ac
     actor,
   });
   await patchAnalysis(analysisId, { stage_move_result: outcome.moveResult, ...(outcome.moved ? { stage_moved_at: new Date().toISOString() } : {}) });
-  return { ok: true, message: outcome.lines.join("\n") || "Confirmed. Nothing else to write." };
+  const published = await publishSalesCall({ analysisId, via: "confirmation", actor });
+  return { ok: true, message: [...outcome.lines, ...publishLines(published.publish)].join("\n") || "Confirmed. Nothing else to write." };
 }
 
 /** Choix manuel d'une carte ("Change deal", "Link a deal") : méthode manual_link, demandes en attente fermées. */

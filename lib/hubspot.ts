@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { logUsage } from "./log-usage";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { isCustomerSuccessPipeline } from "./deals/stages";
+import { isSalesOsNote } from "./hubspot/salesos-notes";
 
 export type HubspotObjectType = "contacts" | "deals" | "companies" | "leads";
 
@@ -620,6 +621,8 @@ export async function fetchDealContext(
     ];
     for (const [type, list] of order) {
       for (const row of list) {
+        // Récap publié par CoachelloHQ après un call : pas un échange (lib/hubspot/salesos-notes.ts).
+        if (type === "note" && isSalesOsNote(row.properties?.hs_note_body)) continue;
         const key = row.id ? `${type}:${row.id}` : null;
         if (key) {
           if (seen.has(key)) continue;

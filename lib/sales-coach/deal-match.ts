@@ -13,21 +13,26 @@
 //       depuis le 30/11) tombe sur le meeting et dont l'owner y assiste :
 //       à 90 min près et seule candidate                         -> r1_date
 //       même jour seulement (à confirmer)                         -> r1_date_day
+//   3b'. l'entreprise du call donne son nom à UNE seule carte ouverte (titre du
+//       meeting ou domaine email), ou sa société HubSpot (même domaine) n'a
+//       qu'une carte ouverte (décision d'Arthur du 03/12)        -> company_match
 //   3c. meeting Claap précédent avec un des participants, rattaché à une carte
 //       encore ouverte (à confirmer)                              -> meeting_history
 //   4. à défaut, l'ancien résolveur (domaine, nom, IA), toujours "à confirmer"
 //
 // "Rapprochement sûr" (seul cas où le SalesOS déplace la carte ou écrit le
-// score sans demander) : méthode 1 à 3b (r1_date) ou choix manuel, une seule carte
+// score sans demander) : méthode 1 à 3b' ou choix manuel, une seule carte
 // ouverte possible, compte pas déjà client, meeting de vente, prospect présent.
 // Une confirmation humaine (méthode `confirmed`) lève les conditions de
 // contexte, jamais la relecture de l'étape (faite par moveR1ToScoping).
 
 import { db } from "@/lib/db";
 import { hubspotBatchAssociations, hubspotFetch, resolveDealFromParticipants } from "@/lib/hubspot";
-import { byRecent, isOpenSalesMotion, readDealsLite, type DealLite } from "@/lib/hubspot/cards";
+import { byRecent, isOpenSalesMotion, listOpenCards, readDealsLite, type DealLite } from "@/lib/hubspot/cards";
+import { bestNameMatch, domainLabel, nameMatchStrength } from "./company-match";
 import {
   PIPELINE_IDS,
+  isClosedStage,
   isCustomerSuccessPipelineId,
   isProspectionPipeline,
   isSalesPipeline,
@@ -41,6 +46,7 @@ export type MatchMethod =
   | "participant_email"
   | "r1_date"
   | "r1_date_day"
+  | "company_match"
   | "meeting_history"
   | "company_domain"
   | "deal_name"
@@ -50,7 +56,13 @@ export type MatchMethod =
   | "manual_link"
   | "confirmed";
 
-export const SURE_MATCH_METHODS: ReadonlySet<string> = new Set(["claap_link", "meeting_announcement", "lead_manager", "participant_email", "r1_date", "manual_link", "confirmed"]);
+export const SURE_MATCH_METHODS: ReadonlySet<string> = new Set(["claap_link", "meeting_announcement", "lead_manager", "participant_email", "r1_date", "company_match", "manual_link", "confirmed"]);
+
+/**
+ * Méthodes assez solides pour associer sans demander (décision d'Arthur du
+ * 03/12/2026). Reste l'intuition de l'IA seule (llm_title, llm_summary).
+ */
+const TRUSTED_METHODS: ReadonlySet<string> = new Set([...SURE_MATCH_METHODS, "r1_date_day", "meeting_history", "company_domain", "deal_name", "company_name"]);
 
 export const MATCH_METHOD_LABELS: Record<MatchMethod, string> = {
   claap_link: "Claap link",
@@ -58,11 +70,12 @@ export const MATCH_METHOD_LABELS: Record<MatchMethod, string> = {
   lead_manager: "Lead Manager lead",
   participant_email: "participant email",
   r1_date: "R1 date and owner on the card",
-  r1_date_day: "R1 date on the same day (to confirm)",
-  meeting_history: "previous meeting with this contact (to confirm)",
-  company_domain: "company domain (to confirm)",
-  deal_name: "deal name (to confirm)",
-  company_name: "company name (to confirm)",
+  r1_date_day: "R1 date on the same day",
+  company_match: "company of the meeting is the name of the card",
+  meeting_history: "previous meeting with this contact",
+  company_domain: "company domain",
+  deal_name: "deal name",
+  company_name: "company name",
   llm_title: "AI on the title (to confirm)",
   llm_summary: "AI on the summary (to confirm)",
   manual_link: "chosen manually",
@@ -277,6 +290,40 @@ async function matchByMeetingHistory(externalEmails: string[], recordingId: stri
   return { dealId: latest.hubspot_deal_id, method: "meeting_history", detail: { fromAnalysisId: latest.id, openCards: distinct.size } };
 }
 
+/** Entreprises HubSpot dont le domaine est celui d'un participant externe. */
+async function companyIdsByDomain(externalEmails: string[]): Promise<string[]> {
+  const domains = [...new Set(externalEmails.filter((e) => domainLabel(e)).map((e) => e.split("@")[1].toLowerCase()))].slice(0, 5);
+  if (!domains.length) return [];
+  const res = await hubspotFetch<{ results?: { id: string }[] }>("/crm/v3/objects/companies/search", "POST", {
+    filterGroups: domains.map((d) => ({ filters: [{ propertyName: "domain", operator: "EQ", value: d }] })),
+    properties: ["domain"],
+    limit: 20,
+  });
+  return (res.results ?? []).map((c) => String(c.id));
+}
+
+/**
+ * 3b'. L'entreprise du call est celle d'une carte ouverte : son nom est dans le
+ * titre du meeting ou dans un domaine email, ou la société HubSpot du domaine
+ * n'a qu'une carte ouverte. Une seule carte possible, sinon rien.
+ */
+export async function matchByCompany(
+  call: { meetingTitle: string | null; externalEmails: string[] },
+  testReplay: boolean,
+): Promise<CardMatch | null> {
+  const visible = visibleFor(testReplay);
+  const open = (await listOpenCards()).filter(visible);
+  const byName = bestNameMatch(open, call);
+  if (byName) return { dealId: byName.id, method: "company_match", detail: { by: "name", card: byName.dealname } };
+  // Plusieurs cartes portent ce nom : la société ne départage pas mieux.
+  if (open.some((c) => nameMatchStrength(c.dealname, call) > 0)) return null;
+  const companyIds = await companyIdsByDomain(call.externalEmails);
+  if (!companyIds.length) return null;
+  const assoc = await hubspotBatchAssociations("companies", "deals", companyIds);
+  const cards = (await readDealsLite([...assoc.values()].flat())).filter(isOpenSalesMotion).filter(visible);
+  return cards.length === 1 ? { dealId: cards[0].id, method: "company_match", detail: { by: "domain", card: cards[0].dealname } } : null;
+}
+
 /**
  * Résout la carte d'un meeting et la méthode qui l'a trouvée. claapDealId :
  * deal lié dans Claap, déjà vérifié par l'appelant.
@@ -315,6 +362,12 @@ export async function resolveMeetingCard(args: {
     console.warn("[deal-match] r1_date stage failed:", e instanceof Error ? e.message : e);
   }
   try {
+    const c = await matchByCompany({ meetingTitle: args.meetingTitle, externalEmails: external }, testReplay);
+    if (c) return c;
+  } catch (e) {
+    console.warn("[deal-match] company stage failed:", e instanceof Error ? e.message : e);
+  }
+  try {
     const h = await matchByMeetingHistory(external, args.recordingId, testReplay);
     if (h) return h;
   } catch (e) {
@@ -343,26 +396,29 @@ export interface SureMatchInput {
   method: string | null;
   externalEmails: string[];
   participants: { email?: string | null; attended?: boolean | null }[];
+  /** "external" : un externe a parlé dans la transcription (écrit par run-analysis). */
   presenceVerdict: string | null;
   audience: string | null;
   meetingKind: string | null;
+  meetingTitle?: string | null;
+  testReplay?: boolean;
+  /** La carte est-elle encore en R1 scheduled ? Inconnu = oui (prudent). */
+  inR1?: boolean;
 }
 
 export type SureReason =
   | "uncertain_method"
   | "other_open_card"
   | "existing_client"
-  | "unknown_company"
   | "not_a_sales_meeting"
   | "prospect_presence_unproven";
 
 export const SURE_REASON_LABELS: Record<SureReason, string> = {
-  uncertain_method: "the meeting was matched by a guess (domain, name or AI)",
+  uncertain_method: "nothing in the meeting names this card, it is only a guess",
   other_open_card: "another open card exists for this contact or company",
   existing_client: "the company is already a client",
-  unknown_company: "the card has no company",
   not_a_sales_meeting: "the meeting does not look like a sales meeting",
-  prospect_presence_unproven: "the prospect's presence is not proven",
+  prospect_presence_unproven: "nobody from the prospect was heard in the call",
 };
 
 export interface SureMatchResult {
@@ -391,34 +447,109 @@ async function isExistingClient(companyIds: string[]): Promise<boolean> {
   return deals.some((d) => d.wonFlag || d.dealstage === "closedwon" || isCustomerSuccessPipelineId(d.pipeline));
 }
 
+/**
+ * Associer par défaut, ne demander que si on est vraiment perdu (décision
+ * d'Arthur du 03/12/2026, remplace la règle stricte du 25/11). Pas sûr seulement :
+ *  - carte devinée par l'IA seule (titre, résumé) ou sans méthode, sans que
+ *    l'entreprise du call désigne la carte ;
+ *  - plusieurs cartes ouvertes possibles, sans que le nom départage ;
+ *  - compte déjà client, sans nom d'entreprise qui désigne la carte de vente ;
+ *  - personne d'externe n'a parlé ;
+ *  - carte en R1 scheduled et meeting qui n'est pas un meeting de vente (la
+ *    carte passerait en Scoping à tort).
+ */
 export async function evaluateSureMatch(input: SureMatchInput): Promise<SureMatchResult> {
   if (input.method === "confirmed") return { sure: true, reasons: [] };
   const reasons: SureReason[] = [];
-  if (!input.method || !SURE_MATCH_METHODS.has(input.method)) reasons.push("uncertain_method");
-  if (input.audience !== "prospect" || !input.meetingKind || !SALES_MEETING_KINDS.has(input.meetingKind)) reasons.push("not_a_sales_meeting");
+  // L'entreprise du call désigne cette carte, et elle seule : le nom suffit,
+  // même si la carte avait été trouvée autrement.
+  let sameCompany = input.method === "company_match";
+  if (!sameCompany) {
+    try {
+      const m = await matchByCompany({ meetingTitle: input.meetingTitle ?? null, externalEmails: input.externalEmails }, input.testReplay === true);
+      sameCompany = m?.dealId === input.dealId;
+    } catch (e) {
+      console.warn("[deal-match] company check failed:", e instanceof Error ? e.message : e);
+    }
+  }
+  if (!sameCompany && (!input.method || !TRUSTED_METHODS.has(input.method))) reasons.push("uncertain_method");
+  const salesMeeting = input.audience === "prospect" && !!input.meetingKind && SALES_MEETING_KINDS.has(input.meetingKind);
+  if (input.inR1 !== false && !salesMeeting) reasons.push("not_a_sales_meeting");
   const present = input.participants.some((p) => p.attended === true) || input.presenceVerdict === "external";
   if (!present) reasons.push("prospect_presence_unproven");
-  // Carte validée par un ✅ pour CE meeting (#1y-new-meetings) : un commercial a
-  // déjà tranché la carte, le compte et le client. Restent le type de meeting et
-  // la présence du prospect.
-  if (input.method === "meeting_announcement") return { sure: reasons.length === 0, reasons };
+  // Une personne a déjà choisi la carte (annonce validée, choix manuel).
+  if (input.method === "meeting_announcement" || input.method === "manual_link") return { sure: reasons.length === 0, reasons };
 
   try {
     const contactIds = await contactIdsByEmails(input.externalEmails);
     const companyIds = await companyIdsOf(input.dealId, contactIds);
-    if (!companyIds.length) reasons.push("unknown_company");
-
-    const [byContacts, byCompanies] = await Promise.all([
-      contactIds.length ? hubspotBatchAssociations("contacts", "deals", contactIds) : Promise.resolve(new Map<string, string[]>()),
-      companyIds.length ? hubspotBatchAssociations("companies", "deals", companyIds) : Promise.resolve(new Map<string, string[]>()),
-    ]);
-    const others = [...new Set([...byContacts.values(), ...byCompanies.values()].flat())].filter((id) => id !== input.dealId);
-    if ((await readDealsLite(others)).some(isOpenSalesMotion)) reasons.push("other_open_card");
-    if (await isExistingClient(companyIds)) reasons.push("existing_client");
+    if (!sameCompany) {
+      // Contact présent sur la carte : seules SES autres cartes comptent, pas celles de ses collègues.
+      const byContact = input.method === "participant_email" || input.method === "lead_manager";
+      const [fromContacts, fromCompanies] = await Promise.all([
+        contactIds.length ? hubspotBatchAssociations("contacts", "deals", contactIds) : Promise.resolve(new Map<string, string[]>()),
+        !byContact && companyIds.length ? hubspotBatchAssociations("companies", "deals", companyIds) : Promise.resolve(new Map<string, string[]>()),
+      ]);
+      const others = [...new Set([...fromContacts.values(), ...fromCompanies.values()].flat())].filter((id) => id !== input.dealId);
+      if ((await readDealsLite(others)).some(isOpenSalesMotion)) reasons.push("other_open_card");
+    }
+    // Meeting de vente avec l'entreprise qui donne son nom à la carte : on y va, client ou pas.
+    if (!(sameCompany && salesMeeting) && (await isExistingClient(companyIds))) reasons.push("existing_client");
   } catch (e) {
     // HubSpot indisponible : on ne peut rien prouver, donc pas sûr.
     console.warn("[deal-match] sure-match context check failed:", e instanceof Error ? e.message : e);
     if (!reasons.includes("other_open_card")) reasons.push("other_open_card");
   }
   return { sure: reasons.length === 0, reasons };
+}
+
+// ── Carte client sûre (note après un call client, lib/sales-coach/call-publish.ts) ──
+
+export type ClientCard = { sure: true; dealId: string } | { sure: false; reason: string };
+
+/**
+ * Un call client donne une note seulement si un externe était là (présence Claap
+ * ou voix) et si l'entreprise du call est celle de la carte (contact, domaine
+ * email, ou nom de la carte dans le titre). La note va sur la carte reliée si
+ * c'est une carte client ouverte, sinon sur la seule carte client possible. Une
+ * carte choisie par une personne n'a besoin que de la présence. Raisons en
+ * anglais (affichées par get_call_updates).
+ */
+export async function evaluateClientCard(input: {
+  dealId: string;
+  method: string | null;
+  participants: { email?: string | null; attended?: boolean | null }[];
+  presenceVerdict?: string | null;
+  meetingTitle?: string | null;
+}): Promise<ClientCard> {
+  const emails = input.participants.map((p) => (p.email ?? "").toLowerCase()).filter(Boolean);
+  if (!input.participants.some((p) => p.attended === true) && input.presenceVerdict !== "external") return { sure: false, reason: "No external person proven present" };
+  try {
+    const [card] = await readDealsLite([input.dealId]);
+    if (!card) return { sure: false, reason: "The card could not be read" };
+    if (input.method === "manual_link" || input.method === "confirmed") return { sure: true, dealId: card.id };
+
+    const dealCompanies = new Set([...(await hubspotBatchAssociations("deals", "companies", [card.id])).values()].flat());
+    const contactIds = await contactIdsByEmails(emails);
+    const callCompanies = [
+      ...(contactIds.length ? [...(await hubspotBatchAssociations("contacts", "companies", contactIds)).values()].flat() : []),
+      ...(await companyIdsByDomain(emails)),
+    ];
+    const shared = [...new Set(callCompanies)].filter((id) => dealCompanies.has(id));
+    const byName = nameMatchStrength(card.dealname, { meetingTitle: input.meetingTitle ?? null, externalEmails: emails }) > 0;
+    if (!shared.length && !byName) return { sure: false, reason: "The company of the call is not the company of the card" };
+
+    const isOpenClient = (d: DealLite) => isCustomerSuccessPipelineId(d.pipeline) && !isClosedStage(d.dealstage);
+    if (isOpenClient(card)) return { sure: true, dealId: card.id };
+    const companies = shared.length ? shared : [...dealCompanies];
+    const all = companies.length ? await readDealsLite([...(await hubspotBatchAssociations("companies", "deals", companies)).values()].flat()) : [];
+    const openCs = all.filter(isOpenClient);
+    if (openCs.length === 1) return { sure: true, dealId: openCs[0].id };
+    if (openCs.length > 1) return { sure: false, reason: "The company has several open client cards" };
+    if (card.wonFlag || card.dealstage === "closedwon") return { sure: true, dealId: card.id };
+    return { sure: false, reason: "The company has no client card" };
+  } catch (e) {
+    console.warn("[deal-match] client card check failed:", e instanceof Error ? e.message : e);
+    return { sure: false, reason: "HubSpot could not be read" };
+  }
 }

@@ -23,13 +23,17 @@ export type WriteAction =
   | "archive_deal"
   | "create_task"
   | "update_task"
-  | "complete_task";
+  | "complete_task"
+  | "call_fields"
+  | "call_fields_revert"
+  | "call_note"
+  | "call_note_archive";
 
 export type WriteTrigger = "lead_validation" | "claap_call" | "confirmation" | "manual" | "test_script" | "meeting_announcement" | "hubspot_deal_created" | "rescore" | "score_batch";
 
 export interface OpenWriteInput {
   action: WriteAction;
-  objectType: "deals" | "contacts" | "companies" | "tasks";
+  objectType: "deals" | "contacts" | "companies" | "tasks" | "notes";
   objectId?: string | null;
   dedupeKey?: string | null;
   triggeredBy: WriteTrigger;
@@ -102,6 +106,12 @@ export async function findWriteByDedupeKey(dedupeKey: string): Promise<{ id: str
   if (error) throw new WriteLogUnavailableError(`hubspot_write_log unavailable: ${error.message}`);
   if (!data) return null;
   return { id: data.id as string, status: data.status as string, objectId: (data.object_id as string | null) ?? null };
+}
+
+/** Libère une clé de réservation (objet retiré : la même clé pourra resservir). */
+export async function releaseDedupeKey(dedupeKey: string): Promise<void> {
+  const { error } = await db.from("hubspot_write_log").update({ dedupe_key: null }).eq("dedupe_key", dedupeKey);
+  if (error) throw new WriteLogUnavailableError(`hubspot_write_log unavailable: ${error.message}`);
 }
 
 /** Le SalesOS a-t-il déjà passé cette carte de R1 scheduled à Scoping ? (sert à on_new) */

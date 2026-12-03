@@ -338,8 +338,10 @@ function formatRecapMessage(args: {
   appUrl: string;
   /** Bloc score du deal (prospects), inséré sous le sous-titre. */
   dealScoreLines?: string[];
+  /** Champs HubSpot remplis par ce call (lib/sales-coach/call-publish.ts). */
+  hubspotUpdated?: string[];
 }): string {
-  const { audience, lang, companyName, stageDisplay, ownerName, meetingTitle, meetingStartedAt, participantsLabel, recap, dealId, appUrl, dealScoreLines } = args;
+  const { audience, lang, companyName, stageDisplay, ownerName, meetingTitle, meetingStartedAt, participantsLabel, recap, dealId, appUrl, dealScoreLines, hubspotUpdated } = args;
   const isClient = audience === "client";
 
   // Labels localisés sur la langue du recap (lui-même calé sur la langue du
@@ -354,6 +356,7 @@ function formatRecapMessage(args: {
         risks: isClient ? "Risques" : "Risques / Concurrence",
         opportunities: "Opportunités",
         nextSteps: "Prochaines étapes (pour moi)",
+        hubspotUpdated: "HubSpot mis à jour :",
         openDeal: "Ouvrir le deal dans CoachelloHQ →",
       }
     : {
@@ -367,6 +370,7 @@ function formatRecapMessage(args: {
         risks: isClient ? "Risks" : "Risks / Competition",
         opportunities: "Opportunities",
         nextSteps: "Next Steps (for me)",
+        hubspotUpdated: "HubSpot updated:",
         openDeal: "Open deal in CoachelloHQ →",
       };
 
@@ -386,6 +390,8 @@ function formatRecapMessage(args: {
   ];
   if (subtitleParts.length > 0) lines.push(subtitleParts.join(" · "));
   if (dealScoreLines && dealScoreLines.length > 0) lines.push(``, ...dealScoreLines);
+
+  if (hubspotUpdated && hubspotUpdated.length > 0) lines.push(``, `:pencil2: *${t.hubspotUpdated}* ${hubspotUpdated.join(", ")}`);
 
   lines.push(``, participantsLabel ? t.rundownWith(participantsLabel) : t.rundownTeam);
 
@@ -502,7 +508,7 @@ function formatList(items: string[]): string {
 export async function sendMeetingRecapSlack(
   db: SupabaseClient,
   analysisId: string,
-  opts: { dealScore?: RecapDealScore | null } = {},
+  opts: { dealScore?: RecapDealScore | null; hubspotUpdated?: string[] } = {},
 ): Promise<{ ok: boolean; error?: string; destination?: string }> {
   const { data: row } = await db
     .from("sales_coach_analyses")
@@ -572,6 +578,7 @@ export async function sendMeetingRecapSlack(
     appUrl,
     // Score de ce call en tête (prospects) ; pas de score calculé = pas de bloc.
     dealScoreLines: audience === "prospect" && opts.dealScore ? formatDealScoreBlock(opts.dealScore, lang) : undefined,
+    hubspotUpdated: opts.hubspotUpdated,
   });
 
   // Header "modifie et envoie dans #X" — toujours présent dans le corps du

@@ -36,6 +36,8 @@ const ACTION_LABELS: Record<string, string> = {
   create_task: "call task created for the owner (lead validated, no card)",
   update_task: "call task reassigned to another owner",
   complete_task: "call task completed (meeting booked)",
+  call_fields: "deal fields filled after a call, from the prospect's own words",
+  call_fields_revert: "deal fields restored (the call was moved to another card)",
 };
 
 const TRIGGER_LABELS: Record<string, string> = {

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { unpublishCall } from "@/lib/sales-coach/call-publish";
 import { markManualLink } from "@/lib/sales-coach/card-flow";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -116,6 +117,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   // Choix manuel : rapprochement "manual_link" (bascule HubSpot), et toute
   // demande de confirmation en attente pour ce meeting est fermée.
   await markManualLink(id);
+  // Ce que ce call avait écrit sur l'ancienne carte : note retirée, champs remis.
+  await unpublishCall(id, row.hubspot_deal_id, user.email ?? null);
   await triggerSalesCoachAnalysis({ origin: req.nextUrl.origin, id, transcriptUrl, logTag: "change-deal" });
 
   return NextResponse.json({ ok: true, dealId, name: snapshot.name ?? null });

@@ -143,6 +143,20 @@ export const CUTOVER_SETTINGS = {
     description:
       "Lead validation in the #1a-new-incoming-leads thread: the bot replies to each real request (contact, company, Source, offer) and tags Quentin, who validates by tagging the owner (contact + call task assigned to them, same path as the Lead Manager). Email-only forms are skipped. test = proposals are mirrored to Arthur's DM and only TEST call tasks are created.",
   },
+  call_note_write: {
+    values: ["off", "test", "on"],
+    default: "test",
+    live: ["on"],
+    description:
+      "Short recap note posted in the activities of the deal after each analyzed call (sales calls: once the card is sure or confirmed; client calls: when the client card is sure). Re-analysis updates the same note. test = TEST cards only.",
+  },
+  call_fields_write: {
+    values: ["off", "test", "on"],
+    default: "test",
+    live: ["on"],
+    description:
+      "Deal fields filled after a sales call (Budget, Estimated budget, Authority, Champion, Need, Timeline, Need detailed, Target population, Number of coachees, Required languages, Tools, Geographic scope, Next step), only from an exact sentence of the prospect found in the transcript. Never overwrites a value typed by a person (except a Next step older than the call). test = TEST cards only.",
+  },
   sales_coach_no_deal_alerts: {
     values: ["test", "on"],
     default: "test",

@@ -19,6 +19,7 @@ const FEATURES = [
   { key: "deals_email",    label: "Deal follow-up email",               defaultModel: "claude-haiku-4-5-20251001" },
   { key: "sales_coach",    label: "Sales Coach (meeting debriefs)",     defaultModel: "claude-haiku-4-5-20251001" },
   { key: "meeting_recap",  label: "Sales Coach - meeting recap",        defaultModel: "claude-haiku-4-5-20251001" },
+  { key: "call_facts",     label: "Sales Coach - HubSpot fields after a call", defaultModel: "claude-sonnet-5-5" },
   { key: "clients",        label: "Clients - profiles & recaps",        defaultModel: "claude-sonnet-5-5" },
   { key: "marketing",      label: "Marketing - articles & LinkedIn",    defaultModel: "claude-sonnet-5-5" },
   { key: "orgchart",       label: "Org Chart - hierarchy classification", defaultModel: "claude-sonnet-5-5" },

@@ -734,7 +734,7 @@ Aucune écriture dans HubSpot sans le feu vert d'Arthur au moment de la lancer. 
 - Liste des cartes sans activité planifiée, par owner, pour l'objectif Sales du 27/11 : à envoyer aujourd'hui ou demain, sinon sans objet.
 - Synchro Slack des leads par cron (aujourd'hui seulement à l'ouverture de la page).
 - Contrôle quotidien : chaque meeting déclaré dans #1y-new-meetings a-t-il une carte en Prospection ?
-- Le "pourquoi" du score lisible dans HubSpot (une note ou un champ texte), si Gaëlle le souhaite.
+- Le "pourquoi" du score lisible dans HubSpot : **codé le 03/12/2026** (note courte après chaque call, et champs du deal remplis depuis les phrases du prospect ; décisions d'Arthur, voir le README, "Champs du deal et note après chaque call"). À dire à Gaëlle avant l'allumage : quels champs sont remplis et lesquels afficher sur la carte.
 - Détection des RFP à partir du lead ou du transcript, proposée au commercial pour `sale_type`.
 - Contacts et entreprises de test gardés en permanence, pour rejouer les cas après chaque évolution.
 - Les schémas de la section 2 en page partageable pour Gaëlle et les Sales.

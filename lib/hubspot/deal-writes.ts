@@ -2,7 +2,8 @@
 //
 // SEUL point d'écriture autorisé pour : créer une carte du pipeline
 // Prospection, la passer de R1 scheduled à Scoping (SQL), écrire le score
-// (score_medic_kuna) et l'offre (type_offre). Règles de Gaëlle respectées ici :
+// (score_medic_kuna), l'offre (type_offre) et les champs donnés par le prospect
+// pendant un call (lib/hubspot/call-fields.ts). Règles de Gaëlle respectées ici :
 // jamais d'autre changement d'étape, jamais de clôture, jamais de lifecycle.
 //
 // Chaque fonction : lit ses réglages (échec = aucune écriture), relit le deal
@@ -24,6 +25,7 @@ import {
   type EnrollmentCheck,
   type ScoreBand,
 } from "./pipeline-model";
+import { CALL_FIELDS, decideField, isCallField, type CallField, type FieldDecision, type OwnFieldWrite } from "./call-fields";
 import { gateByMode, loadCutoverState, type CutoverState } from "./cutover";
 import { closeWrite, findWriteByDedupeKey, listWrites, openWrite, wasMovedToScopingBySalesOS, WriteLogUnavailableError, type WriteTrigger } from "./write-log";
 import {
@@ -57,6 +59,7 @@ export type RefusalReason =
   | "not_new_card"
   | "same_value"
   | "already_set"
+  | "nothing_to_write"
   | "duplicate"
   | "hubspot_error";
 
@@ -81,6 +84,7 @@ export const REFUSAL_LABELS: Record<RefusalReason, string> = {
   not_new_card: "Card created before the cutover (migrated card): score kept in CoachelloHQ only",
   same_value: "Value unchanged",
   already_set: "Already filled in HubSpot",
+  nothing_to_write: "Nothing to write",
   duplicate: "Already done or in progress",
   hubspot_error: "HubSpot returned an error",
 };
@@ -534,6 +538,206 @@ export async function writeTypeOffre(input: TypeOffreWriteInput): Promise<Guarde
     await hubspotFetch(`/crm/v3/objects/deals/${encodeURIComponent(deal.id)}`, "PATCH", { properties: { type_offre: value } });
     await closeWrite(log.id, { status: "done" });
     return { ok: true, logId: log.id, value };
+  } catch (e) {
+    await closeWrite(log.id, { status: "failed", error: errMsg(e) });
+    return refuse("hubspot_error", errMsg(e));
+  }
+}
+
+// ── 5. Champs donnés par le prospect pendant un call ────────────────────────
+
+export interface CallFieldProposal {
+  field: CallField;
+  value: string;
+  quote: string;
+}
+
+export interface CallFieldChange extends CallFieldProposal {
+  previous: string | null;
+  reason: Extract<FieldDecision, { action: "write" }>["reason"];
+}
+
+export interface CallFieldSkip extends CallFieldProposal {
+  current: string | null;
+  reason: Extract<FieldDecision, { action: "skip" }>["reason"];
+}
+
+export interface CallFieldsWriteInput {
+  dealId: string;
+  proposals: CallFieldProposal[];
+  meetingAt: string;
+  via: "claap_call" | "confirmation" | "test_script";
+  actor: string | null;
+  analysisId: string;
+  matchSure: boolean;
+}
+
+interface FieldsState {
+  values: Record<string, string | null>;
+  /** Dernière modification de chaque valeur actuelle (ISO). */
+  setAt: Record<string, string | null>;
+}
+
+async function readCallFields(dealId: string): Promise<FieldsState> {
+  const res = await hubspotFetch<{
+    properties?: Record<string, string | null>;
+    propertiesWithHistory?: Record<string, { value: string; timestamp: string }[]>;
+  }>(`/crm/v3/objects/deals/${encodeURIComponent(dealId)}?properties=${CALL_FIELDS.join(",")}&propertiesWithHistory=hs_next_step`);
+  const values: Record<string, string | null> = {};
+  for (const f of CALL_FIELDS) values[f] = res.properties?.[f] ?? null;
+  return { values, setAt: { hs_next_step: res.propertiesWithHistory?.hs_next_step?.[0]?.timestamp ?? null } };
+}
+
+/** Écritures de champs déjà faites par CoachelloHQ sur cette carte, la plus récente d'abord. */
+async function ownFieldWrites(dealId: string): Promise<Map<string, OwnFieldWrite[]>> {
+  const rows = (await listWrites({ objectId: dealId, limit: 500 })).filter(
+    (r) => r.status === "done" && (r.action === "call_fields" || r.action === "call_fields_revert"),
+  );
+  const out = new Map<string, OwnFieldWrite[]>();
+  for (const r of rows) {
+    const after = (r.after_value ?? {}) as { properties?: Record<string, string>; meetingAt?: string | null };
+    for (const [field, value] of Object.entries(after.properties ?? {})) {
+      const list = out.get(field) ?? [];
+      list.push({ kind: r.action === "call_fields" ? "write" : "revert", value, meetingAt: after.meetingAt ?? null, analysisId: r.analysis_id });
+      out.set(field, list);
+    }
+  }
+  return out;
+}
+
+/** Ce qui serait écrit et ce qui serait laissé, sans rien écrire (essai à blanc). */
+export async function previewCallFields(
+  dealId: string,
+  proposals: CallFieldProposal[],
+  meetingAt: string,
+): Promise<{ changes: CallFieldChange[]; skipped: CallFieldSkip[] }> {
+  const [state, own] = await Promise.all([readCallFields(dealId), ownFieldWrites(dealId)]);
+  const changes: CallFieldChange[] = [];
+  const skipped: CallFieldSkip[] = [];
+  for (const p of proposals) {
+    if (!isCallField(p.field)) continue;
+    const current = state.values[p.field] ?? null;
+    const d = decideField({ field: p.field, current, proposed: p.value, currentSetAt: state.setAt[p.field] ?? null, ownWrites: own.get(p.field) ?? [], meetingAt });
+    if (d.action === "write") changes.push({ ...p, previous: current, reason: d.reason });
+    else skipped.push({ ...p, current, reason: d.reason });
+  }
+  return { changes, skipped };
+}
+
+/**
+ * Remplit les champs donnés par le prospect pendant un call. Une seule requête
+ * HubSpot, une seule ligne de journal (valeurs d'avant, d'après et phrases du
+ * prospect). Mêmes garde-fous que le score : rapprochement sûr, carte ouverte
+ * Prospection ou Sales, réglage call_fields_write.
+ */
+export async function writeCallFields(input: CallFieldsWriteInput): Promise<GuardedResult<{ changes: CallFieldChange[]; skipped: CallFieldSkip[] }>> {
+  if (!input.matchSure) return refuse("match_not_sure");
+  const settings = await loadSettings();
+  if (isRefusal(settings)) return settings;
+  const mode = input.via === "test_script" ? "test" : settings.values.call_fields_write;
+  if (mode === "off") return refuse("setting_off", "mode = off");
+
+  const deal = await readDealOrRefuse(input.dealId);
+  if (isRefusal(deal)) return deal;
+  if (isClosedStage(deal.dealstage)) return refuse("closed");
+  if (!isSalesMotionPipeline(deal.pipeline)) return refuse("not_sales_motion");
+  const gate = gateByMode(mode, deal.dealname);
+  if (!gate.allowed) return refuse(gate.reason, `mode = ${mode}`);
+
+  let plan: Awaited<ReturnType<typeof previewCallFields>>;
+  try {
+    plan = await previewCallFields(deal.id, input.proposals, input.meetingAt);
+  } catch (e) {
+    return refuse(e instanceof WriteLogUnavailableError ? "journal_unavailable" : "deal_unreadable", errMsg(e));
+  }
+  // Rien à écrire n'est pas une erreur : les écarts (skipped) servent à la note.
+  if (!plan.changes.length) return { ok: true, logId: "", ...plan };
+
+  const properties = Object.fromEntries(plan.changes.map((c) => [c.field, c.value]));
+  const log = await open({
+    action: "call_fields",
+    objectType: "deals",
+    objectId: deal.id,
+    dedupeKey: null,
+    triggeredBy: input.via,
+    actor: input.actor,
+    mode,
+    isTest: isTestDealName(deal.dealname),
+    before: Object.fromEntries(plan.changes.map((c) => [c.field, c.previous])),
+    after: { properties, quotes: Object.fromEntries(plan.changes.map((c) => [c.field, c.quote])), meetingAt: input.meetingAt },
+    analysisId: input.analysisId,
+  });
+  if (isRefusal(log)) return log;
+  try {
+    await hubspotFetch(`/crm/v3/objects/deals/${encodeURIComponent(deal.id)}`, "PATCH", { properties });
+    await closeWrite(log.id, { status: "done" });
+    return { ok: true, logId: log.id, ...plan };
+  } catch (e) {
+    await closeWrite(log.id, { status: "failed", error: errMsg(e) });
+    return refuse("hubspot_error", errMsg(e));
+  }
+}
+
+/**
+ * Le call n'était pas pour cette carte : chaque champ qu'il a rempli reprend sa
+ * valeur d'avant, sauf s'il a changé depuis (une personne ou un autre call).
+ */
+export async function revertCallFields(input: { dealId: string; analysisId: string; actor: string | null }): Promise<GuardedResult<{ restored: CallField[]; kept: CallField[] }>> {
+  let rows;
+  let state: FieldsState;
+  try {
+    rows = (await listWrites({ objectId: input.dealId, action: "call_fields", limit: 200 })).filter((r) => r.status === "done");
+    state = await readCallFields(input.dealId);
+  } catch (e) {
+    return refuse(e instanceof WriteLogUnavailableError ? "journal_unavailable" : "deal_unreadable", errMsg(e));
+  }
+  const mine = rows.filter((r) => r.analysis_id === input.analysisId);
+  if (!mine.length) return refuse("nothing_to_write");
+  // Par champ : la dernière valeur écrite par ce call, et la valeur d'avant sa première écriture.
+  const lastValue = new Map<CallField, string>();
+  const before = new Map<CallField, string | null>();
+  for (const r of mine) {
+    const after = (r.after_value ?? {}) as { properties?: Record<string, string> };
+    const prev = (r.before_value ?? {}) as Record<string, string | null>;
+    for (const [f, v] of Object.entries(after.properties ?? {})) {
+      if (!isCallField(f)) continue;
+      if (!lastValue.has(f)) lastValue.set(f, v); // rows : plus récent d'abord
+      before.set(f, prev[f] ?? null);
+    }
+  }
+  const restored: CallField[] = [];
+  const kept: CallField[] = [];
+  const properties: Record<string, string> = {};
+  const current: Record<string, string | null> = {};
+  for (const [f, v] of lastValue) {
+    const newest = rows.find((r) => ((r.after_value ?? {}) as { properties?: Record<string, string> }).properties?.[f] !== undefined);
+    const same = (state.values[f] ?? "").trim() === v.trim();
+    if (!same || newest?.analysis_id !== input.analysisId) {
+      kept.push(f);
+      continue;
+    }
+    restored.push(f);
+    properties[f] = before.get(f) ?? "";
+    current[f] = state.values[f] ?? null;
+  }
+  if (!restored.length) return { ok: true, logId: "", restored, kept };
+  const first = mine[0];
+  const log = await open({
+    action: "call_fields_revert",
+    objectType: "deals",
+    objectId: input.dealId,
+    triggeredBy: "manual",
+    actor: input.actor,
+    isTest: first.is_test,
+    before: current,
+    after: { properties },
+    analysisId: input.analysisId,
+  });
+  if (isRefusal(log)) return log;
+  try {
+    await hubspotFetch(`/crm/v3/objects/deals/${encodeURIComponent(input.dealId)}`, "PATCH", { properties });
+    await closeWrite(log.id, { status: "done" });
+    return { ok: true, logId: log.id, restored, kept };
   } catch (e) {
     await closeWrite(log.id, { status: "failed", error: errMsg(e) });
     return refuse("hubspot_error", errMsg(e));

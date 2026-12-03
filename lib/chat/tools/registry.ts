@@ -32,6 +32,7 @@ import { pipelineSyncTools } from "./pipeline-sync";
 import { meetingAnnouncementsTools } from "./meeting-announcements";
 import { accountMeetingsTools } from "./account-meetings";
 import { pipelineReviewTools } from "./pipeline-review";
+import { callUpdatesTools } from "./call-updates";
 import type { ToolContext, ToolHandler, ToolModule } from "./types";
 
 // Outils qui ÉCRIVENT quelque part (envoi, création, modification). Exclus des
@@ -68,6 +69,7 @@ export const MODULES: readonly ToolModule[] = [
   meetingAnnouncementsTools,
   accountMeetingsTools,
   pipelineReviewTools,
+  callUpdatesTools,
 ];
 
 // Modules réservés aux Agents : leurs handlers sont exécutables (les agents

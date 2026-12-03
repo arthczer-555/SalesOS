@@ -1,5 +1,7 @@
 import { db } from "../db";
 import { hubspotFetch, stripHtml } from "@/lib/hubspot";
+import { companyFromDealName } from "./company-name";
+import { isSalesOsNote } from "@/lib/hubspot/salesos-notes";
 import { isNoisySlackChannel, searchSlackMessages, type SlackMessage } from "@/lib/slack/search";
 
 // Sources partagées des contextes IA d'un deal : scoring (score, KUNA, Next
@@ -51,7 +53,8 @@ export async function fetchEngagementPreviews(ids: string[], max = 100, bodyChar
         body: stripHtml(ep.hs_body_preview ?? "").slice(0, bodyChars),
       };
     })
-    .filter((e) => e.body)
+    // Les récaps publiés par CoachelloHQ ne sont pas des échanges avec le prospect.
+    .filter((e) => e.body && !isSalesOsNote(e.body))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, max);
 }
@@ -146,7 +149,7 @@ export async function fetchDealExchanges(
   }
   for (const p of rows(notes, "notes")) {
     const body = stripHtml(p.hs_note_body ?? "").trim();
-    if (body) out.push({ kind: "NOTE", at: p.hs_timestamp ?? "", title: null, meta: null, body: clip(body) });
+    if (body && !isSalesOsNote(body)) out.push({ kind: "NOTE", at: p.hs_timestamp ?? "", title: null, meta: null, body: clip(body) });
   }
   for (const p of rows(calls, "calls")) {
     const body = stripHtml(p.hs_call_body ?? "").trim();
@@ -190,14 +193,8 @@ export async function fetchDealExchanges(
 
 // ─── Entreprise du deal ────────────────────────────────────────────────────
 
-/**
- * Nom d'entreprise tiré du nom du deal, coupé seulement sur un séparateur
- * entouré d'espaces : "Helpline - New Deal" -> "Helpline", mais "Saint-Gobain
- * - Renewal" -> "Saint-Gobain" (l'ancienne regex donnait "Saint").
- */
-export function companyFromDealName(dealname: string | null | undefined): string {
-  return (dealname ?? "").split(/\s+[-–—|/]\s+/)[0].trim();
-}
+// Module pur (importable sans la base), réexporté pour les lecteurs existants.
+export { companyFromDealName };
 
 /**
  * Company HubSpot associée au deal (id + nom). Le nom sert à chercher dans

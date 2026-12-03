@@ -6,6 +6,7 @@ import {
   stripHtml,
   type HubspotObjectType,
 } from "@/lib/hubspot";
+import { isSalesOsNote } from "@/lib/hubspot/salesos-notes";
 import {
   type HubspotRecapContent,
   type HubspotCompanySnapshot,
@@ -224,6 +225,7 @@ export async function loadCompanyHubspotContext(scopeCompanyId: string): Promise
   }
   if (notesRes.status === "fulfilled") {
     for (const n of notesRes.value.results ?? []) {
+      if (isSalesOsNote(n.properties?.hs_note_body)) continue;
       totalFetched++;
       const np = n.properties ?? {};
       engagements.push({
