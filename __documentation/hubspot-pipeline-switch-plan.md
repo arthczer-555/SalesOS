@@ -552,7 +552,7 @@ Scoring et digest (`lib/deals/ae-digest.ts`, `scoring-recap.ts`, `netlify/functi
 | 15 | Carte ouverte sans activité planifiée | Récap du lundi | Owner | 3 |
 | 16 | R1 scheduled depuis 14 jours sans R1 enregistré | "Has the R1 happened? Move the card or close it" | Owner | 3 |
 | 17 | Colonne HubSpot différente de la bande du score | Alerte le lendemain | Admin | 3 |
-| 18 | Digest du 1er et du 15 | Refondu sur les deux pipelines : proches du seuil suivant, tâches en attente, sans activité planifiée | AE | 3 |
+| 18 | Pipeline review (1er et 15) | **Codée le 03/12** (remplace le digest, récap #11 supprimé) : Sales fragiles, proches de la colonne suivante, sans contact depuis 30 jours. "Sans activité planifiée" écarté (tout ressortirait). Réglage `pipeline_review` | AE | 3 |
 
 Les messages 4 à 7 suivent `hubspot_r1_move`, `r1_confirm_move` et `hubspot_score_write` : sur `test`, ils ne partent que pour les cartes `TEST - ` et arrivent chez Arthur. Ceux du lot 3 suivent `DEAL_ALERTS_MODE`.
 

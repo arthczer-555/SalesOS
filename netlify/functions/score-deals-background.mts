@@ -8,8 +8,8 @@ import { submitScoringBatch } from "../../lib/deals/score-batch";
  * la Batch API (-50 %). Pas d'appel IA ici, seulement la construction des
  * requêtes : quelques minutes, loin de la limite de 15 min (avant le 30/11, les
  * appels directs la dépassaient et Netlify relançait tout deux fois).
- * Les résultats sont lus par score-deals-results-scheduled / -background, qui
- * envoie ensuite le digest AE si le réglage scoring_digest est sur on.
+ * Les résultats sont lus par score-deals-results-scheduled / -background ; la
+ * pipeline review des AE part le jour ouvré suivant (pipeline-review-scheduled).
  */
 export default async () => {
   // Bascule HubSpot du 30/11 : le réglage scoring_cron = skip suspend le cron

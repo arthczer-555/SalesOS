@@ -68,11 +68,11 @@ export const CUTOVER_SETTINGS = {
     live: [],
     description: "Bi-monthly scoring batch (Batch API, deals that changed since their last score) and the reading of its results. skip = nothing is submitted or read until set back to on.",
   },
-  scoring_digest: {
-    values: ["off", "on"],
+  pipeline_review: {
+    values: ["off", "test", "on"],
     default: "off",
-    live: [],
-    description: "AE deal review digest and #11 scoring recap, sent once the bi-monthly scoring batch is processed. off = not sent (the digest has not gone out since 01/11, to be redesigned).",
+    live: ["on"],
+    description: "Pipeline review: private Slack message to each AE, at 9am (Paris) on the first working day after the bi-monthly scoring (both pipelines, at most 9 deals). test = every message goes to Arthur's DM, on = DMs to the AEs.",
   },
   slack_confirm_reaction: {
     values: ["off", "on"],
