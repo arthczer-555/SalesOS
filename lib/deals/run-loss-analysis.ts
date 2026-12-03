@@ -13,10 +13,8 @@ import {
   LOSS_ANALYSIS_SCHEMA_VERSION,
   LOSS_REASONS,
   daysBetween,
-  hasRejectedQuote,
   normalizeDeclaredReason,
   sanitizeLossOutput,
-  sanitizeLossSummary,
   stageBeforeLoss,
   withPhaseMetrics,
   type DealActivity,
@@ -39,7 +37,6 @@ import {
 const DEFAULT_MODEL = "claude-sonnet-5-5";
 export const LOSS_MODEL_PREFERENCE = "deals_loss_analyze";
 const CONTEXT_MAX_CHARS = 60_000;
-const EXCHANGES_MARK = "Échanges HubSpot (ordre chronologique) :";
 const isInternal = (email: string) => /@coachello\./i.test(email);
 
 export const lossAnalysisTool: Anthropic.Tool = {
@@ -128,31 +125,12 @@ export const lossAnalysisTool: Anthropic.Tool = {
         },
         required: ["date", "timing", "who", "how", "watch_for"],
       },
-      summary: {
-        type: "object",
-        description: "Résumé très court en ANGLAIS, uniquement des faits prouvés par un extrait mot pour mot des échanges.",
-        properties: {
-          why: { type: "string", description: "15 mots max, en anglais : pourquoi le deal est perdu, seulement ce que dit l'extrait. Vide si rien ne le prouve." },
-          why_quote: { type: "string", description: "Extrait copié MOT POUR MOT d'un email, meeting, call, note ou message Slack qui prouve why. Vide si aucun." },
-          reactivable: { type: "string", enum: ["yes", "no", "unclear"], description: "yes : le prospect a laissé une porte ouverte. no : il l'a fermée. unclear : aucun extrait ne le dit." },
-          reactivable_quote: { type: "string", description: "Extrait copié MOT POUR MOT qui prouve reactivable. Vide si unclear." },
-          how: { type: "string", description: "Si yes, 10 mots max, en anglais : qui recontacter et quand ou sur quel sujet, d'après l'extrait. Sinon vide." },
-        },
-        required: ["why", "why_quote", "reactivable", "reactivable_quote", "how"],
-      },
     },
     required: [
       "primary_reason", "secondary_reason", "controllable", "reason_explanation", "hubspot_reason",
-      "execution", "phases", "chain", "reopen", "summary",
+      "execution", "phases", "chain", "reopen",
     ],
   },
-};
-
-/** Le résumé seul, redemandé quand un extrait n'a pas été retrouvé. */
-const lossSummaryTool: Anthropic.Tool = {
-  name: "loss_summary",
-  description: "Retourne le résumé très court de la perte",
-  input_schema: (lossAnalysisTool.input_schema.properties as Record<string, Anthropic.Tool.InputSchema>).summary,
 };
 
 export const LOSS_SYSTEM_PROMPT = `Tu es un expert en vente B2B pour Coachello (coaching professionnel : coaching humain et AI Role-Play). Tu fais le post-mortem d'un deal PERDU (closed lost) à partir de tout son historique : emails entrants et sortants, meetings, calls et notes HubSpot, récaps des meetings Claap, conversations Slack internes, dernier scoring KUNA.
@@ -207,13 +185,7 @@ reopen : un deal perdu vaut TOUJOURS une relance. La seule question est QUAND et
 
 hubspot_reason : commence par le libellé anglais exact de la raison principale (No budget, Priority shift, Lost to a competitor, Alternative (in-house, other format), Product fit, Price, No access to power, Champion left or reorg, Timing, Procurement or RFP), puis " - " et une précision courte. 120 caractères max.
 
-summary : résumé affiché à toute l'équipe. Anglais simple, très court, AUCUNE supposition.
-- why : seulement ce qu'un extrait prouve, dit par le prospect ou constaté dans un échange. Une déduction, une hypothèse ou l'absence de réponse n'est PAS une preuve : laisse why et why_quote vides.
-- why_quote et reactivable_quote : copie l'extrait caractère pour caractère, dans sa langue d'origine, une seule phrase ou partie de phrase (200 caractères max), sans couper ni reformuler. Ne cite jamais l'en-tête du deal ni le scoring KUNA. Un extrait introuvable dans les échanges est rejeté.
-- reactivable : sans extrait qui le dit, "unclear".
-- Pas de critique du commercial.
-
-Rédige tous les textes dans la langue des échanges du deal (ne traduis pas), sauf le libellé de début de hubspot_reason et summary (en anglais).
+Rédige tous les textes dans la langue des échanges du deal (ne traduis pas), sauf le libellé de début de hubspot_reason.
 Utilise l'outil loss_analysis pour répondre.
 ${NO_EM_DASH_RULE}`;
 
@@ -256,22 +228,18 @@ export interface PreparedLossAnalysis {
   context: string;
   bounds: { start: string; end: string };
   activity: DealActivity;
-  /** Les échanges seuls (sans en-tête ni scoring) : c'est là que les extraits du résumé doivent se trouver. */
-  exchanges: string;
   sources: LossAnalysis["sources"];
   ownerId: string | null;
 }
 
 export async function prepareLossAnalysis(dealId: string): Promise<PreparedLossAnalysis> {
   const deal = await hubspotFetch<{ properties?: Record<string, string | null>; propertiesWithHistory?: { dealstage?: { value: string; timestamp: string }[] } }>(
-    `/crm/v3/objects/deals/${dealId}?properties=dealname,amount,createdate,closedate,closed_lost_reason,closed_lost_reason__category_,hs_v2_date_entered_current_stage,hs_v2_date_entered_closedlost,hs_is_closed_lost,hubspot_owner_id,description,dealstage,deal_type&propertiesWithHistory=dealstage`,
+    `/crm/v3/objects/deals/${dealId}?properties=dealname,amount,createdate,closedate,closed_lost_reason,hs_v2_date_entered_closedlost,hs_is_closed_lost,hubspot_owner_id,description,dealstage,deal_type&propertiesWithHistory=dealstage`,
   );
   const p = deal.properties ?? {};
   if (p.hs_is_closed_lost !== "true") throw new Error("This deal is not closed lost");
 
-  // Le deal est perdu : son entrée dans l'étape actuelle est la date de perte, dans les
-  // deux pipelines (hs_v2_date_entered_closedlost ne connaît que celui de Sales).
-  const lostAt = p.hs_v2_date_entered_current_stage || p.hs_v2_date_entered_closedlost || p.closedate || new Date().toISOString();
+  const lostAt = p.hs_v2_date_entered_closedlost || p.closedate || new Date().toISOString();
   const createdAt = p.createdate || lostAt;
   const bounds = { start: dayOf(createdAt), end: dayOf(lostAt) };
   if (bounds.start > bounds.end) bounds.start = bounds.end;
@@ -409,7 +377,6 @@ export async function prepareLossAnalysis(dealId: string): Promise<PreparedLossA
     `Créé le : ${bounds.start} | Passé en closed lost le : ${bounds.end} (${daysBetween(createdAt, lostAt)} jours de cycle)`,
     `Étape au moment de la perte : ${lostAtStage}`,
     `Raison déclarée par l'AE dans HubSpot : ${normalizeDeclaredReason(p.closed_lost_reason) ? `"${normalizeDeclaredReason(p.closed_lost_reason)}"` : "aucune"}`,
-    `Catégorie de perte choisie par l'AE dans HubSpot : ${p.closed_lost_reason__category_?.trim() || "aucune"}`,
     `Historique des étapes (date d'entrée) : ${stageLine || "indisponible"}`,
     p.description ? `Description : ${p.description}` : null,
     `Contacts : ${contactLines}`,
@@ -439,21 +406,19 @@ export async function prepareLossAnalysis(dealId: string): Promise<PreparedLossA
       .join("\n\n");
     context = [
       header,
-      `\n${EXCHANGES_MARK}\n${exchanges || "aucun"}`,
+      `\nÉchanges HubSpot (ordre chronologique) :\n${exchanges || "aucun"}`,
       recapLines ? `\nRécaps Sales Coach (meetings Claap rattachés au deal ou à son entreprise) :\n${recapLines}` : null,
       slackLines ? `\nConversations Slack internes mentionnant l'entreprise :\n${slackLines}` : null,
     ].filter(Boolean).join("\n");
     if (context.length <= CONTEXT_MAX_CHARS) break;
   }
   context = context.slice(0, CONTEXT_MAX_CHARS);
-  const exchangesAt = context.indexOf(EXCHANGES_MARK);
 
   return {
     dealId,
     context,
     bounds,
     activity,
-    exchanges: exchangesAt >= 0 ? context.slice(exchangesAt) : "",
     sources: {
       emails: emails.length,
       meetings: activity.meetingDays.length,
@@ -465,12 +430,6 @@ export async function prepareLossAnalysis(dealId: string): Promise<PreparedLossA
   };
 }
 
-/** Dernier signe du prospect : email reçu ou meeting. */
-function lastSignal(a: DealActivity): string | null {
-  const days = [...a.inbound.map((ts) => dayOf(ts)), ...a.meetingDays].filter((d) => d && d <= dayOf(Date.now())).sort();
-  return days[days.length - 1] ?? null;
-}
-
 /** Sortie brute de l'IA (input du tool, ou structured_output de `claude -p`) -> analyse stockée. */
 export function finalizeLossAnalysis(raw: unknown, prepared: PreparedLossAnalysis): LossAnalysis {
   const draft = sanitizeLossOutput(deepStrip(raw), prepared.bounds);
@@ -478,11 +437,6 @@ export function finalizeLossAnalysis(raw: unknown, prepared: PreparedLossAnalysi
     schemaVersion: LOSS_ANALYSIS_SCHEMA_VERSION,
     ...draft,
     phases: withPhaseMetrics(draft.phases, prepared.activity),
-    summary: sanitizeLossSummary(
-      raw && typeof raw === "object" ? (deepStrip(raw) as { summary?: unknown }).summary : null,
-      prepared.exchanges,
-      lastSignal(prepared.activity),
-    ),
     sources: prepared.sources,
   };
 }
@@ -506,28 +460,8 @@ export async function runLossAnalysis(dealId: string, userId: string | null): Pr
 
     const toolBlock = message.content.find((b) => b.type === "tool_use");
     if (!toolBlock || !("input" in toolBlock)) throw new Error("Invalid AI response");
-    const raw = toolBlock.input as Record<string, unknown>;
 
-    // Extrait reformulé au lieu d'être copié : on redemande le résumé seul, une fois.
-    // Échec : l'affirmation non prouvée est simplement retirée.
-    if (hasRejectedQuote(raw.summary, prepared.exchanges)) {
-      try {
-        const retry = await client.messages.create(withForcedTool({
-          model,
-          max_tokens: 1000,
-          system: `${LOSS_SYSTEM_PROMPT}\n\nICI, remplis seulement summary avec l'outil loss_summary. Au passage précédent, un extrait a été refusé car il n'était pas copié mot pour mot. Copie une portion COURTE (5 à 15 mots) telle quelle, sinon laisse vide.`,
-          messages: [{ role: "user", content: prepared.context }],
-          tools: [lossSummaryTool],
-        }, "loss_summary"));
-        logUsage(userId, model, retry.usage.input_tokens, retry.usage.output_tokens, "deals_loss_analyze");
-        const block = retry.content.find((b) => b.type === "tool_use");
-        if (block && "input" in block) raw.summary = block.input;
-      } catch (e) {
-        console.warn(`[deals/loss-analysis/${dealId}] summary not rewritten:`, e instanceof Error ? e.message : e);
-      }
-    }
-
-    return { ok: true, analysis: finalizeLossAnalysis(raw, prepared), model, ownerId: prepared.ownerId };
+    return { ok: true, analysis: finalizeLossAnalysis(toolBlock.input, prepared), model, ownerId: prepared.ownerId };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`[deals/loss-analysis/${dealId}] error:`, msg);

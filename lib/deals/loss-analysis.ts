@@ -115,72 +115,8 @@ export interface LossSources {
   slack: number;
 }
 
-/**
- * Résumé très court pour l'alerte Slack #15-closed-lost : uniquement ce qui est
- * prouvé. Chaque affirmation vient avec un extrait mot pour mot des échanges,
- * vérifié en code (proveInExchanges) : extrait introuvable = affirmation retirée.
- */
-export interface LossSummary {
-  why: string | null;
-  whyQuote: string | null;
-  reactivable: "yes" | "no" | "unclear";
-  reactivableQuote: string | null;
-  how: string | null;
-  /** Dernier email reçu du prospect ou meeting, compté en code (YYYY-MM-DD). */
-  lastProspectSignal: string | null;
-}
-
-const SUMMARY_MAX_WORDS = { why: 22, how: 16 };
-const QUOTE_MIN_CHARS = 12;
-
-const normalizeForQuote = (s: string): string =>
-  s.normalize("NFKC").toLowerCase().replace(/[\u2018\u2019\u02bc]/g, "'").replace(/[\u201c\u201d\u00ab\u00bb"]/g, "").replace(/[\u2010-\u2015]/g, "-").replace(/[*_>|]/g, " ").replace(/\s+/g, " ").trim();
-
-/** L'extrait est-il vraiment, mot pour mot, dans les échanges lus par l'IA ? */
-export function proveInExchanges(quote: unknown, exchanges: string): string | null {
-  const q = str(quote);
-  const hay = normalizeForQuote(exchanges);
-  // Extrait coupé par "..." ou "[...]" : chaque morceau doit s'y trouver.
-  const parts = q
-    .split(/\[?(?:\.{3}|\u2026)\]?/)
-    .map((p) => normalizeForQuote(p).replace(/^[\s.,;:!?-]+|[\s.,;:!?-]+$/g, ""))
-    .filter(Boolean);
-  return parts.length > 0 && parts.every((p) => p.length >= QUOTE_MIN_CHARS && hay.includes(p)) ? q : null;
-}
-
-/** L'IA a donné un extrait que les échanges ne contiennent pas (souvent reformulé) : à redemander une fois. */
-export function hasRejectedQuote(raw: unknown, exchanges: string): boolean {
-  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  return [o.why_quote, o.reactivable_quote].some((q) => str(q) !== "" && !proveInExchanges(q, exchanges));
-}
-
-function shortText(v: unknown, maxWords: number): string | null {
-  const words = str(v).replace(/\s+/g, " ").replace(/[.\s]+$/, "").split(" ").filter(Boolean);
-  if (!words.length) return null;
-  return words.length > maxWords ? `${words.slice(0, maxWords).join(" ")}...` : words.join(" ");
-}
-
-export function sanitizeLossSummary(raw: unknown, exchanges: string, lastProspectSignal: string | null): LossSummary {
-  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const whyQuote = proveInExchanges(o.why_quote, exchanges);
-  const why = whyQuote ? shortText(o.why, SUMMARY_MAX_WORDS.why) : null;
-  const reactivableQuote = proveInExchanges(o.reactivable_quote, exchanges);
-  const said = str(o.reactivable);
-  const reactivable = reactivableQuote && (said === "yes" || said === "no") ? said : "unclear";
-  return {
-    why,
-    whyQuote: why ? whyQuote : null,
-    reactivable,
-    reactivableQuote: reactivable === "unclear" ? null : reactivableQuote,
-    how: reactivable === "yes" ? shortText(o.how, SUMMARY_MAX_WORDS.how) : null,
-    lastProspectSignal,
-  };
-}
-
 export interface LossAnalysis {
   schemaVersion?: number;
-  /** Absent des analyses d'avant le 03/12/2026. */
-  summary?: LossSummary;
   // null = pas assez d'échanges pour trancher (jamais de raison inventée).
   primaryReason: LossReasonKey | null;
   secondaryReason: LossReasonKey | null;
