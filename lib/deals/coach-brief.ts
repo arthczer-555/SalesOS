@@ -259,13 +259,20 @@ export async function buildDealCoachBrief(
   const total = stored?.total;
   const storedIsBant = isBantComponents(stored?.components);
   const bantNotes = Object.fromEntries((storedIsBant ? stored?.components ?? [] : []).filter((c) => c.key && c.note).map((c) => [c.key as string, c.note as string]));
+  // Topo en une phrase de la fiche (deal_scores.qualification.summary).
+  const summary = (score?.qualification as { summary?: unknown } | null | undefined)?.summary;
 
   const lines: (string | null)[] = [
     `DEAL EN COURS (fiche ouverte dans CoachelloHQ, deal HubSpot ${dealId})`,
     `Deal : ${p.dealname ?? "?"} | Entreprise : ${company.name || "?"} | Étape : ${stageLabels[p.dealstage ?? ""] ?? p.dealstage ?? "?"}`,
     `Montant : ${p.amount ? `${Number(p.amount).toLocaleString("fr-FR")}€` : "non renseigné"} | Clôture prévue : ${day(p.closedate)} | Créé le : ${day(p.createdate)} | Owner : ${owner || "?"}${p.deal_type ? ` | Type : ${p.deal_type}` : ""}`,
     p.description ? `Description : ${p.description}` : null,
-    `Contacts HubSpot : ${contacts.map((c) => `${[c.firstname, c.lastname].filter(Boolean).join(" ")} - ${c.jobtitle || "?"} <${c.email || "?"}>`).join(" ; ") || "aucun"}`,
+    typeof summary === "string" && summary.trim()
+      ? `Topo en tête de fiche (offre AI / Hybrid / Human, avancement, écrit par le scoring) : ${summary}`
+      : score
+        ? "Topo en tête de fiche : pas encore écrit (il l'est au prochain rescoring)."
+        : null,
+    `Contacts HubSpot :${contacts.map((c) => `${[c.firstname, c.lastname].filter(Boolean).join(" ")} - ${c.jobtitle || "?"} <${c.email || "?"}>`).join(" ; ") || "aucun"}`,
     "",
     score
       ? `Score en service (écrit dans HubSpot, range la carte) : ${total ?? "?"}/100${storedIsBant ? "" : " (ancien modèle de score, remplacé par le BANT au prochain call scoré)"} (scoré le ${day(score.scored_at as string | null)})${score.reasoning ? `\n${score.reasoning}` : ""}`

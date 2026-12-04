@@ -7,7 +7,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { db } from "./db";
 import { logUsage } from "./log-usage";
-import { NO_EM_DASH_RULE } from "@/lib/no-em-dash";
+import { NO_EM_DASH_RULE, stripEmDashes } from "@/lib/no-em-dash";
+import { OFFER_TYPES, offerTypesFromHubspot } from "@/lib/leads/origin";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { noExtendedThinking, textOf } from "@/lib/models/compat";
 import {
@@ -204,6 +205,8 @@ export async function buildDealScoringRequest(dealId: string, claudeModel = DEFA
     "notes_last_contacted", "hs_lastmodifieddate", "createdate",
     // Custom qualification fields (may or may not be filled)
     "authority_status", "budget_status", "decision_timeline", "business_need_level", "strategic_fit",
+    // Offre cochée (AI Roleplay / Human Coaching) : sert au topo si les échanges ne la disent pas.
+    "type_offre",
   ];
 
   const [dealData, contactAssoc, engagementAssoc, companyRes, previousRes] = await Promise.allSettled([
@@ -325,6 +328,7 @@ export async function buildDealScoringRequest(dealId: string, claudeModel = DEFA
   ].filter(Boolean);
 
   const dealAge = p.createdate ? Math.floor((Date.now() - new Date(p.createdate).getTime()) / 864e5) : null;
+  const offers = offerTypesFromHubspot(p.type_offre).map((o) => OFFER_TYPES.find((t) => t.value === o)?.label ?? o);
 
   // Meetings Claap : résumé structuré + participants, tronqués pour le budget tokens.
   const claapRows = claapRes.status === "fulfilled" ? claapRes.value : [];
@@ -364,6 +368,7 @@ export async function buildDealScoringRequest(dealId: string, claudeModel = DEFA
     `Montant : ${p.amount ? `${parseFloat(p.amount).toLocaleString("fr-FR")}€` : "non renseigné"}`,
     `Clôture : ${p.closedate ? new Date(p.closedate).toLocaleDateString("fr-FR") : "non renseignée"}`,
     dealAge !== null ? `Âge du deal : ${dealAge} jours` : null,
+    `Offre cochée dans HubSpot (type_offre) : ${offers.length ? offers.join(" + ") : "non renseignée"}`,
     p.description ? `Description : ${p.description}` : null,
     crmFields.length > 0 ? `\nChamps CRM renseignés :\n${crmFields.join("\n")}` : "Champs CRM de qualification : aucun renseigné",
     contactLines ? `Contacts : ${contactLines}` : "Contacts : aucun",
@@ -412,7 +417,16 @@ champion_is_gatekeeper : true si le champion filtre lui-même l'accès à l'EB (
 === GO-LIVE ===
 go_live_date : date à laquelle le prospect veut que ses premiers collaborateurs aient accès à Coachello, UNIQUEMENT si le prospect l'a donnée (YYYY-MM-DD, 1er du mois si seul le mois est connu). Sinon null. N'invente jamais.
 
-Rédige evidence, action, bant_notes et les noms dans la langue des échanges du deal (ne traduis pas).
+=== TOPO (summary) ===
+summary : le topo du deal en UNE phrase, affiché en tête de fiche pour comprendre le deal en 5 secondes. 30 mots MAXIMUM (compte-les), 2 ou 3 points enchaînés par des virgules, dans cet ordre :
+1. L'offre, en premiers mots : "AI" (coach IA et/ou role-play IA, sans coach humain), "Hybrid" (coaching humain + IA : coach IA entre les sessions et/ou role-plays), "Human" (coaching humain seul). Précise entre parenthèses ce qui la compose si c'est utile, et la population si elle est connue (ex. "Hybrid (human coaching + AI role-play) for 120 managers"). L'offre vient de ce que le prospect demande dans les échanges ; à défaut, de l'offre cochée dans HubSpot (AI Roleplay = AI, Human Coaching = Human, les deux = Hybrid) ; si rien ne permet de le dire, écris que l'offre n'est pas encore définie. N'invente jamais.
+2. Où en est réellement le deal : la dernière étape concrète faite avec le prospect (R1, démo, proposition envoyée, POC...) et ce qu'on attend maintenant.
+3. Facultatif : ce qui décidera du deal (blocage, concurrent, échéance donnée par le prospect).
+Factuel, sans score ni jugement, sans date inventée (une date citée vient du contexte). Pas de "le prospect" : nomme l'entreprise ou la personne si besoin.
+Exemple : "Hybrid (human coaching + AI role-play) for 120 managers, proposal sent on 20 Nov, waiting for the CFO's budget sign-off."
+En français, l'offre s'écrit "IA", "Hybride" ou "Humain" : "Humain pour 15 directeurs, R1 tenu avec la DRH, elle revient avec le budget 2027 fin janvier."
+
+Rédige evidence, action, bant_notes, summary et les noms dans la langue des échanges du deal (ne traduis pas).
 
 === INSTRUCTIONS ===
 - REASONING : chaque point fait 5-8 mots MAX. Concentre-toi sur la DYNAMIQUE du deal (momentum, réactivité du prospect, progression), PAS sur la qualification (déjà dans le KUNA). Max 3 strengths, 3 weaknesses.
@@ -422,6 +436,7 @@ Rédige evidence, action, bant_notes et les noms dans la langue des échanges du
     { "key": "budget", "status": "K|U|N|A", "basis": "prospect|internal|null", "confidence": "20-80 ou null", "evidence": "...", "source": "Call 02/10/2026 ou null", "action": "..." }
   ],
   "bant_notes": { "budget": "...", "authority": "...", "need": "...", "timeline": "..." },
+  "summary": "le topo en une phrase : offre AI / Hybrid / Human, où en est le deal, point décisif (30 mots max)",
   "reasoning": {
     "strengths": ["signal positif court (5-8 mots max)", "autre signal"],
     "weaknesses": ["signal négatif court (5-8 mots max)", "autre signal"],
@@ -491,6 +506,14 @@ ${NO_EM_DASH_RULE}`;
   };
 }
 
+/** Topo du deal : une phrase propre (sans tiret long ni guillemets autour), null si vide. */
+function sanitizeDealSummary(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = stripEmDashes(raw).replace(/\s+/g, " ").trim().replace(/^["«“]\s*|\s*["»”]$/g, "");
+  if (!s || s.toLowerCase() === "null") return null;
+  return s.length > 400 ? `${s.slice(0, 399).trimEnd()}…` : s;
+}
+
 /**
  * Lit la réponse du modèle (appel direct ou résultat de la Batch API) et calcule
  * le score BANT. Lève si la sortie est tronquée, illisible ou si le KUNA est
@@ -547,6 +570,8 @@ export function parseDealScoringMessage(
     needDetailed:   ai.qualification?.needDetailed   ?? null,
     timeline:       ai.qualification?.timeline       ?? null,
     strategicFit:   ai.qualification?.strategicFit  ?? null,
+    // Topo en une phrase (en tête de fiche) : rangé ici pour éviter une migration.
+    summary:        sanitizeDealSummary(ai.summary),
   };
 
   const key_events: DealKeyEvent[] = Array.isArray(ai.key_events)

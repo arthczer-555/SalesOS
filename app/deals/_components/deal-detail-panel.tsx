@@ -334,6 +334,8 @@ export function DealDetailPanel({
   const activeKuna = localScore?.kuna ?? details.kuna;
   const activeCommittee = localScore?.kuna ? localScore.committee : details.committee;
   const activeGoLive = localScore?.kuna ? localScore.goLiveDate : details.goLiveDate;
+  // Topo en une phrase (offre AI / Hybrid / Human, avancement), écrit par le scoring.
+  const activeSummary = (localScore ? localScore.qualification?.summary : details.qualification?.summary) ?? null;
   const threading = details.threading ?? { active: [], windowDays: 30 };
   const stepperVisible = stages.some((st) => st.id === details.dealstage);
   const amountNum = parseFloat(details.amount);
@@ -440,6 +442,19 @@ export function DealDetailPanel({
               <IconButton icon={X} aria-label="Close" onClick={onClose} variant="ghost" />
             </div>
           </div>
+          {activeSummary ? (
+            <p
+              title="Written by the AI at the last scoring, from the calls, emails and Slack"
+              style={{ margin: 0, paddingLeft: 42, display: "flex", alignItems: "flex-start", gap: 7, fontSize: 13, lineHeight: 1.5, color: COLORS.ink1 }}
+            >
+              <Sparkles size={13} color={COLORS.brand} aria-hidden="true" style={{ flexShrink: 0, marginTop: 3 }} />
+              <span>{activeSummary}</span>
+            </p>
+          ) : activeScore ? (
+            <p style={{ margin: 0, paddingLeft: 42, fontSize: 12, color: COLORS.ink3 }}>
+              No summary yet: it is written at the next rescore.
+            </p>
+          ) : null}
           <div style={{ paddingLeft: 42 }}>
             <DealHeaderSummary
               score={activeScore}
