@@ -40,6 +40,7 @@ const TOOL_LABELS: Record<string, { emoji: string; label: string }> = {
   get_account_meetings: { emoji: "🎙️", label: "Reading the account's meetings" },
   get_pipeline_review: { emoji: "📊", label: "Reading the pipeline review" },
   get_call_updates: { emoji: "📝", label: "Reading what calls wrote to HubSpot" },
+  get_closed_lost_deals: { emoji: "❌", label: "Reading closed lost deals" },
   get_improvement_plan: { emoji: "🗂️", label: "Reading the improvement plan" },
   send_slack_message: { emoji: "📤", label: "Sending Slack message" },
   web_search: { emoji: "🌐", label: "Searching the web" },

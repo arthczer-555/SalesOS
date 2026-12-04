@@ -90,7 +90,7 @@ export const CUTOVER_SETTINGS = {
     values: ["off", "on"],
     default: "off",
     live: ["on"],
-    description: "Analyze every lost deal automatically.",
+    description: "Run the AI loss analysis (the one of the deal page) by itself for each deal announced in #15-closed-lost, so that the message carries it. off = the message only reuses an analysis that already exists. Never on grouped messages (more than 8 losses at once).",
   },
   reactivation_write: {
     values: ["off", "test", "confirm", "auto"],
@@ -135,6 +135,13 @@ export const CUTOVER_SETTINGS = {
     live: ["on"],
     description:
       "Slack post for each Prospection card created by hand in HubSpot (webhook deal.creation): contact, company, R1 date, owner, Source, Sale type, created by, missing fields. test = posts go to Arthur's DM, on = #1y-new-meetings. TEST and DEMO cards always go to Arthur's DM.",
+  },
+  deal_lost_post: {
+    values: ["off", "test", "on"],
+    default: "off",
+    live: ["on"],
+    description:
+      "Slack post in #15-closed-lost for each deal that moves to Closed lost (Prospection and Sales): owner, pipeline, lost reason and details, reactivable, reactivation date, link. Only losses after the setting was switched on; 'Duplicate or error' is never posted; more than 8 at once = one grouped message. test = posts go to Arthur's DM, on = #15-closed-lost. TEST and DEMO cards always go to Arthur's DM.",
   },
   lead_slack_validation: {
     values: ["off", "test", "on"],
