@@ -12,7 +12,6 @@ const isPublicRoute = createRouteMatcher([
   "/api/sales-coach/recover-stuck(.*)", // Cron / UI — accepts Bearer CRON_SECRET OR Clerk session (admin)
   "/api/team-pot/sync(.*)", // Cron / UI — accepts Bearer CRON_SECRET OR Clerk session (admin)
   "/api/usage/monthly-report(.*)", // Cron / UI — accepts Bearer CRON_SECRET OR Clerk session (admin)
-  "/api/mcp(.*)", // Serveur MCP (lecture seule) — authenticated via Bearer personal token (mcp_tokens) in handler
 ]);
 
 const handleRequest = clerkMiddleware(async (auth, request) => {

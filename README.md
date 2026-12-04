@@ -111,18 +111,6 @@ N'importe quel membre crée un agent en décrivant en langage naturel ce qu'il v
 
 > **À appliquer** : migration [agents.sql](supabase/migrations/agents.sql) (tables `agents`, `agent_runs`). Sans elle la page `/agents` affiche une erreur explicite. Puis [agents_subscriptions.sql](supabase/migrations/agents_subscriptions.sql) (`agent_runs.run_as_user_id`, table `agent_subscriptions`) : sans elle tout fonctionne pour l'owner, mais "Try it now" et "Subscribe" répondent que la mise à jour de la base n'est pas faite. Puis [agents_sharing.sql](supabase/migrations/agents_sharing.sql) (`agents.shared`) : sans elle tous les agents restent personnels et l'onglet Team est vide ; avec elle, les agents existants deviennent personnels (à repartager à la main). Puis [agents_audience.sql](supabase/migrations/agents_audience.sql) (`agent_runs.batch_id`, `recap_line`, `deliveries`, table `agent_batches`) : sans elle, "Send to a group" s'enregistre et l'aperçu fonctionne, mais l'envoi groupé répond que la mise à jour de la base n'est pas faite.
 
-### Serveur MCP (`/api/mcp`) : CoachelloHQ dans Claude, lecture seule (2026-11-25)
-Expose les données de CoachelloHQ à un client Claude (Claude Code aujourd'hui, Claude.ai et Desktop après la V1 OAuth) : fiches clients et deals consolidées, revenue, activité commerciale, pour interroger CoachelloHQ sans ouvrir l'app. Plan et décisions : [__documentation/mcp-coachellohq-plan.md](__documentation/mcp-coachellohq-plan.md).
-- **Lecture seule, sans CoachelloAI** (décisions du 2026-11-25) : aucune action (le hook `mcp__*` -> allow de Claude Code supprimerait toute confirmation), pas d'outil "demander à CoachelloAI" : le Claude client raisonne lui-même sur les outils bruts.
-- **Outils** ([lib/mcp/tools.ts](lib/mcp/tools.ts)) : tous les modules de `MODULES` ([registry.ts](lib/chat/tools/registry.ts)), **moins** les modules génériques (Slack, Gmail, Drive : doublons des connecteurs Claude.ai ; Notion : lu via le connecteur officiel ; web : natif ; LinkedIn : crédits BrightData à chaque appel) et **moins** `WRITE_TOOLS` (outils d'écriture, aujourd'hui `send_slack_message`, set partagé avec les agents). Liste d'exclusion : un nouveau module ajouté en fin de `MODULES` arrive dans le MCP sans rien toucher. 25 outils au 2026-11-25 : HubSpot "à la SalesOS" (pipeline compact, activité fusionnée), `get_deal_qualification` (fiche deal consolidée), `search_clients` / `get_client`, revenue (`get_billing_revenue`, `get_revenue_kpis`, `get_invoices`, `get_*_targets`, `get_revenue_forecast`), `get_sales_activity`, flux Slack calculés, `get_lost_deals_to_reopen`, Claap, `get_team_pot`, `load_guide`. Tous annotés `readOnlyHint`, et `tools/call` refuse tout nom hors de cette liste.
-- **Identité et droits** : jeton personnel -> utilisateur CoachelloHQ -> `ToolContext` (`surface: "mcp"`, owner HubSpot, email). Mêmes droits que dans CoachelloAI : la règle `viewer` (un non-admin ne voit que ses objectifs et son activité) reste appliquée dans les outils.
-- **Instructions** ([lib/mcp/instructions.ts](lib/mcp/instructions.ts)) : générées au handshake pour l'utilisateur connecté (~8k caractères) : contexte (date, utilisateur, owner_id), équipe HubSpot (`getOwners` de [build.ts](lib/chat/prompt/build.ts)), quel outil pour quoi, conventions de mesure, règle d'accès, procédure Notion, catalogue des guides (`renderCatalog`).
-- **Base de connaissance Notion** : notre MCP sert la **carte** (`load_guide("notion_knowledge")`, registre des pages issu de `Coachello.RAG/AGENT_GUIDE.md`), le **connecteur Notion officiel** du client lit les pages (`notion-fetch` par ID, `notion-search` en secours), avec les droits Notion de chacun. En surface MCP, `load_guide` sert une variante du pack (`mcpBody`, préambule `NOTION_KNOWLEDGE_ADAPTER_MCP` de [guide-loader.ts](lib/chat/rag/guide-loader.ts)) : connecteur officiel, lecture seule. ⚠ Le connecteur officiel sait écrire : la lecture seule de la base n'y est qu'une consigne. Plan B si un membre n'a pas le connecteur : retirer `notionTools` des exclusions.
-- **Technique** ([lib/mcp/server.ts](lib/mcp/server.ts), [app/api/mcp/route.ts](app/api/mcp/route.ts)) : SDK `@modelcontextprotocol/sdk`, `Server` bas niveau (JSON Schema brut du registre), Streamable HTTP **sans état** en réponses JSON (un serveur par requête, pas de SSE : fonction sync Netlify). Route publique dans `middleware.ts`, auth dans le handler. Timeout de 22 s par outil (sous la limite sync Netlify ~26 s) avec un message "réduis la période" plutôt qu'une 502. Sources des outils (`onSource`) ajoutées en fin de résultat. Instructions calculées seulement pour `initialize`.
-- **Jetons** ([lib/mcp/tokens.ts](lib/mcp/tokens.ts), carte "Claude (MCP)" de `/settings`) : `chq_` + 32 octets, seul le hash sha256 est stocké, affiché une seule fois avec la commande `claude mcp add --transport http coachellohq <url>/api/mcp --header "Authorization: Bearer chq_..."`. Expiration 90 jours, 5 jetons actifs max, révocation, `last_used_at` (rafraîchi au plus une fois par heure). Jeton absent ou invalide : 401 ; table absente : 503 qui nomme la migration.
-
-> **À appliquer** : migration [mcp_tokens.sql](supabase/migrations/mcp_tokens.sql) (table `mcp_tokens`). Sans elle, la carte de `/settings` affiche l'erreur qui nomme la migration et `/api/mcp` répond 503 avec le même message.
-
 ### Briefing Meetings (`/briefing`)
 Prépare automatiquement les meetings à venir en croisant 5 sources :
 - **Google Calendar** : 7 prochains jours (max 50 événements)
@@ -463,15 +451,6 @@ Debriefs automatiques des meetings Claap. Liste filtrable par owner/deal/date/**
 
 > Migration [sales_coach_no_deal.sql](supabase/migrations/sales_coach_no_deal.sql) appliquée le 2026-11-30 (`sales_coach_analyses.no_deal_check`, `deal_score_change`, index company / deal). Sans elle : **aucune alerte "pas de carte" ne part** (échec fermé, la ligne reste visible dans le Sales Coach), et la vue "Meetings on this account" n'a pas le score avant → après des nouveaux meetings. L'envoi aux commerciaux dépend du réglage `sales_coach_no_deal_alerts` (sinon tout arrive dans le DM d'Arthur).
 - Analyse Claude : score global, scoring multi-dimensions, talk-ratio interne/externe
-- ⚠ **Qualité des analyses (refonte du 2026-12-04)**. Relecture de 9 analyses (une par commercial et type, 20/11 → 04/12) contre leur transcript : 3 erreurs graves, 6 mineures, aucune propre (partenaire GP Strategies pris pour Coachello chez Safran, faits d'un meeting de juin servis comme dits dans le call CMA CGM, temps de parole inventé 4 fois sur 4 et toujours en faveur du commercial, faiblesse fausse chez Maison Thiriet, chiffres inventés dans les recommandations, années fausses). 20 analyses prospect sur 48 de novembre n'avaient aucune faiblesse (sortie coupée à 8000 tokens, jamais détectée). Corrections :
-  - **Sonnet 5.5** par défaut pour l'analyse et le récap (`DEFAULT_ANALYZE_MODEL`, `DEFAULT_RECAP_MODEL` ; surchargeables par `model_preferences.sales_coach` / `meeting_recap`). Environ +9 $ par mois sur ~200 appels. Sonnet 5.5 refuse le `tool_choice` forcé : les outils sont en **`strict: true`** (sortie conforme garantie par l'API ; sans strict, il rendait les sous-objets en texte `<parameter name="score">`), et le schéma prospect est en **listes à clé** (`axes: [{ axis: "opening", ... }]`, `meddic: [{ dimension, ... }]`, `bosche.dimensions`) car le schéma à objets nommés dépassait la taille de grammaire acceptée ("compiled grammar is too large"). `analysisFromToolInput` ([lib/guides/sales-coach.ts](lib/guides/sales-coach.ts)) remet la forme nommée stockée en base : rien ne change pour l'interface ni pour les analyses existantes.
-  - **Bloc "Faits du meeting"** dans les prompts coaching et récap ([lib/sales-coach/meeting-context.ts](lib/sales-coach/meeting-context.ts)) : date avec jour de la semaine et année (heure de Paris), Coachello présents (qui a enregistré), externes invités avec leur domaine, **externe d'une autre société que celle du deal** signalé (partenaire, cabinet), qui a vraiment parlé et combien, qui mène le call côté Coachello (évalué même s'il n'a pas enregistré : 4 cas sur 9 dans la relecture), **temps de parole mesuré** et prises de parole Coachello de 2 min ou plus. Le contexte HubSpot et les meetings précédents sont encadrés "CONTEXTE CONNU AVANT CE MEETING, rien n'a été dit pendant le call" ; le récap ne reçoit plus que le titre des meetings précédents (plus leur résumé).
-  - **Temps de parole calculé sur la transcription texte** (`computeTalkRatioFromText`, [lib/sales-coach/talk-ratio.ts](lib/sales-coach/talk-ratio.ts)) : le JSON structuré de Claap n'était jamais servi, `talk_ratio` restait vide sur toutes les analyses. Durée d'une ligne = écart avec la suivante, plafonné par le nombre de mots (un silence ne compte pas) ; "01:06:27" = 1 h 06 (avant : lu 1 min 06) ; qui est Coachello = même règle que les faits HubSpot (`speakerSide`). Rangé dans `talk_ratio` (barre de la Synthèse, part "Unidentified" en gris, monologues de 2 min et plus).
-  - **Citations vérifiées en code** ([lib/sales-coach/analysis-check.ts](lib/sales-coach/analysis-check.ts)) : `evidence` (axes, MEDDIC) gardée seulement si elle est dans une prise de parole (mots identiques et dans l'ordre ; ponctuation et "um/euh" ignorés), sinon effacée ; moment clé gardé seulement avec une citation exacte, **horodaté par le code** sur la prise de parole qui la contient ; type de moment hors liste ramené à "pivot". Avant : 13 citations sur 47 exactes ; sur 4 meetings rejoués avec la refonte : 40 sur 41 evidence et 23 sur 24 moments.
-  - **Sortie incomplète refusée** : `stop_reason = max_tokens` détecté (16 000 tokens pour le coaching), forces, faiblesses, priorités et moments clés obligatoires (`isProspectAnalysisShapeValid`, `isClientAnalysisShapeValid`), pas d'appel d'outil = nouvel essai ; 3 essais puis `error` (relançable, listée dans le récap du lundi). Récap : sortie coupée relancée, puces "- " imposées en code.
-  - **Prompts** : règles communes `ATTRIBUTION_RULES` (évaluer celui qui mène le call, un partenaire n'est pas Coachello, rien prêté à quelqu'un qui n'a pas parlé, ce que le prospect dit spontanément n'est pas de la discovery du commercial, aucun chiffre hors transcription y compris dans les recommandations, dates relatives calculées depuis la date du meeting ou reprises telles quelles, citations mot pour mot ou vides).
-  - **Meeting sans carte d'un compte client** : audience `client` si la société HubSpot du domaine est cliente (`resolveAudience(snapshot, lifecycle)`), au lieu d'une grille MEDDIC sur un paramétrage de programme (SF Group / Vinci).
-  - Banc : [scripts/test-analysis-check.mts](scripts/test-analysis-check.mts) (sans réseau).
 - Actions : analyser un meeting passé, draft d'email de suivi, renvoi alerte Slack, résoudre le deal, réanalyser, backfill, recover-stuck (admin)
 - Webhook Claap déclenche l'analyse en arrière-plan (Netlify Function)
 - **Score du deal en tête du récap** (DM `RÉCAP MEETING`, [lib/sales-coach/meeting-recap.ts](lib/sales-coach/meeting-recap.ts), `formatDealScoreBlock`, prospects seulement, 2026-11-30) : sous le titre, `Score du deal : 40/100 · Opportunity medium (36 → 40)`, une ligne par lettre BANT (pastille verte >= 75 % de la lettre, jaune >= 25 %, rouge sinon ; points ; la ligne `bant_notes` de l'IA, sinon l'état des critères), puis `Pour passer en High (60) : date de décision confirmée (+25)`. Le score est celui **de ce call** (`fresh`, passé par `run-analysis` à `sendMeetingRecapSlack`), pas la ligne `deal_scores` : si le rattachement attend une confirmation, il est présenté comme "Score proposé : appliqué après ta confirmation du deal". Le delta n'apparaît que si le score d'avant est déjà BANT. Libellés FR / EN selon la langue du meeting, lettres et bandes en anglais. Pas de score calculé = pas de bloc. Le debrief coaching garde sa note d'appel /10.
@@ -484,6 +463,15 @@ Placeholders « Coming Soon ». Réservés pour fonctionnalités à venir. (`/se
 
 ### Pokedex (`/pokedex`)
 Répertoire interne Coachello : grille de cartes vers les outils de la plateforme (Mail Agent, CoachelloHQ, Onboarding Checklist, Super Admin, Ticket Mafia) avec descriptions et liens externes.
+- ⚠ **Qualité des analyses (refonte du 2026-12-04)**. Relecture de 9 analyses (une par commercial et type, 20/11 → 04/12) contre leur transcript : 3 erreurs graves, 6 mineures, aucune propre (partenaire GP Strategies pris pour Coachello chez Safran, faits d'un meeting de juin servis comme dits dans le call CMA CGM, temps de parole inventé 4 fois sur 4 et toujours en faveur du commercial, faiblesse fausse chez Maison Thiriet, chiffres inventés dans les recommandations, années fausses). 20 analyses prospect sur 48 de novembre n'avaient aucune faiblesse (sortie coupée à 8000 tokens, jamais détectée). Corrections :
+  - **Sonnet 5.5** par défaut pour l'analyse et le récap (`DEFAULT_ANALYZE_MODEL`, `DEFAULT_RECAP_MODEL` ; surchargeables par `model_preferences.sales_coach` / `meeting_recap`). Environ +9 $ par mois sur ~200 appels. Sonnet 5.5 refuse le `tool_choice` forcé : les outils sont en **`strict: true`** (sortie conforme garantie par l'API ; sans strict, il rendait les sous-objets en texte `<parameter name="score">`), et le schéma prospect est en **listes à clé** (`axes: [{ axis: "opening", ... }]`, `meddic: [{ dimension, ... }]`, `bosche.dimensions`) car le schéma à objets nommés dépassait la taille de grammaire acceptée ("compiled grammar is too large"). `analysisFromToolInput` ([lib/guides/sales-coach.ts](lib/guides/sales-coach.ts)) remet la forme nommée stockée en base : rien ne change pour l'interface ni pour les analyses existantes.
+  - **Bloc "Faits du meeting"** dans les prompts coaching et récap ([lib/sales-coach/meeting-context.ts](lib/sales-coach/meeting-context.ts)) : date avec jour de la semaine et année (heure de Paris), Coachello présents (qui a enregistré), externes invités avec leur domaine, **externe d'une autre société que celle du deal** signalé (partenaire, cabinet), qui a vraiment parlé et combien, qui mène le call côté Coachello (évalué même s'il n'a pas enregistré : 4 cas sur 9 dans la relecture), **temps de parole mesuré** et prises de parole Coachello de 2 min ou plus. Le contexte HubSpot et les meetings précédents sont encadrés "CONTEXTE CONNU AVANT CE MEETING, rien n'a été dit pendant le call" ; le récap ne reçoit plus que le titre des meetings précédents (plus leur résumé).
+  - **Temps de parole calculé sur la transcription texte** (`computeTalkRatioFromText`, [lib/sales-coach/talk-ratio.ts](lib/sales-coach/talk-ratio.ts)) : le JSON structuré de Claap n'était jamais servi, `talk_ratio` restait vide sur toutes les analyses. Durée d'une ligne = écart avec la suivante, plafonné par le nombre de mots (un silence ne compte pas) ; "01:06:27" = 1 h 06 (avant : lu 1 min 06) ; qui est Coachello = même règle que les faits HubSpot (`speakerSide`). Rangé dans `talk_ratio` (barre de la Synthèse, part "Unidentified" en gris, monologues de 2 min et plus).
+  - **Citations vérifiées en code** ([lib/sales-coach/analysis-check.ts](lib/sales-coach/analysis-check.ts)) : `evidence` (axes, MEDDIC) gardée seulement si elle est dans une prise de parole (mots identiques et dans l'ordre ; ponctuation et "um/euh" ignorés), sinon effacée ; moment clé gardé seulement avec une citation exacte, **horodaté par le code** sur la prise de parole qui la contient ; type de moment hors liste ramené à "pivot". Avant : 13 citations sur 47 exactes ; sur 4 meetings rejoués avec la refonte : 40 sur 41 evidence et 23 sur 24 moments.
+  - **Sortie incomplète refusée** : `stop_reason = max_tokens` détecté (16 000 tokens pour le coaching), forces, faiblesses, priorités et moments clés obligatoires (`isProspectAnalysisShapeValid`, `isClientAnalysisShapeValid`), pas d'appel d'outil = nouvel essai ; 3 essais puis `error` (relançable, listée dans le récap du lundi). Récap : sortie coupée relancée, puces "- " imposées en code.
+  - **Prompts** : règles communes `ATTRIBUTION_RULES` (évaluer celui qui mène le call, un partenaire n'est pas Coachello, rien prêté à quelqu'un qui n'a pas parlé, ce que le prospect dit spontanément n'est pas de la discovery du commercial, aucun chiffre hors transcription y compris dans les recommandations, dates relatives calculées depuis la date du meeting ou reprises telles quelles, citations mot pour mot ou vides).
+  - **Meeting sans carte d'un compte client** : audience `client` si la société HubSpot du domaine est cliente (`resolveAudience(snapshot, lifecycle)`), au lieu d'une grille MEDDIC sur un paramétrage de programme (SF Group / Vinci).
+  - Banc : [scripts/test-analysis-check.mts](scripts/test-analysis-check.mts) (sans réseau).
 
 ### The Coachello Pot (`/pot`) - pot d'équipe 2026 (2026-10-30)
 Page **hors navigation** (lien direct, login CoachelloHQ requis ; ni sidebar ni pastille CoachelloAI, comme `/pokedex`), reprise de la maquette d'Arthur : chaque palier de 50k de CA 2026 franchi met de l'argent dans un pot d'équipe, annoncé dans **#office-life**. Pas de saisie manuelle : le chiffre vient du classeur revenue.
@@ -505,7 +493,6 @@ Page **hors navigation** (lien direct, login CoachelloHQ requis ; ni sidebar ni 
 - Préférences de modèle IA personnelles par fonctionnalité (override du défaut global)
 - Éditeurs de guides : bot, prospection, briefing
 - Gestion de la clé API Claude personnelle
-- Carte **Claude (MCP)** : jetons personnels du serveur MCP (création avec la commande Claude Code prête à copier, liste, révocation), cf. section Serveur MCP
 
 ### Prompt (`/prompt`)
 Éditeur du prompt système (« user instructions ») envoyé à Claude lors des chats. Bouton « Charger le prompt par défaut ».
@@ -832,7 +819,6 @@ lib/
   admin.ts                # Vérification droits admin
   utils.ts                # Utilitaires divers
   log-usage.ts            # Logging Claude → usage_logs
-  usage/                  # Coût de l'IA : tarifs, catalogue des features, agrégation, bilan Slack mensuel
 
   # Intégrations
   hubspot.ts              # Client HubSpot (contacts, deals, companies, associations)
@@ -846,6 +832,7 @@ lib/
   claap.ts                # Claap API
   wordpress.ts            # WP REST + ACF Post Builder
   wordpress-seo.ts        # Score SEO technique articles /20
+  usage/                  # Coût de l'IA : tarifs, catalogue des features, agrégation, bilan Slack mensuel
   slack-leads.ts          # Sync Slack → leads (#1a-new-incoming-leads)
   slack-mrkdwn.tsx        # Slack mrkdwn → React (emojis, formatting)
 
@@ -874,12 +861,6 @@ lib/
   scope-companies.ts      # CRUD scope_companies + parsing CSV
   marketing-types.ts      # Types dashboard marketing
   default-guide.ts        # Réexport (compat)
-
-  mcp/
-    tools.ts              # Outils exposés (registre - modules génériques - WRITE_TOOLS)
-    server.ts             # Server MCP par requête (Streamable HTTP sans état, JSON) + timeout
-    instructions.ts       # Instructions du handshake (contexte, équipe, conventions, Notion, guides)
-    tokens.ts             # Jetons personnels (hash sha256, expiration, révocation)
 
   guides/
     bot.ts                # DEFAULT_BOT_GUIDE — prompt CoachelloAI
@@ -950,8 +931,6 @@ Voir section 1 pour la description fonctionnelle de chaque module. Cette section
 | Route | Méthode | Description |
 |-------|---------|-------------|
 | `/api/chat` | POST | Crée une job CoachelloAI (Background Function, lue par polling de `GET /api/chat/[jobId]`). Outils : HubSpot, Slack, Drive, web_search… `dealId` optionnel : chat coach ciblé sur un deal (brief du deal + Sonnet). |
-| `/api/mcp` | POST | Serveur MCP lecture seule (Streamable HTTP sans état, JSON). Auth `Bearer chq_...` (jeton personnel). GET / DELETE : 405. |
-| `/api/settings/mcp-tokens` | GET / POST / DELETE | Jetons MCP de l'utilisateur : liste / création (jeton en clair renvoyé une seule fois) / révocation (`?id=`). |
 | `/api/ask-context` | POST | Q/R streaming sur un contexte deal/meeting fourni. |
 | `/api/conversations` | GET / POST | Liste / créer. |
 | `/api/conversations/[id]` | GET / PATCH / DELETE | Détails / renommer / supprimer. |
@@ -1111,7 +1090,6 @@ Toutes scopées sur l'utilisateur (campagnes strictement perso). Erreurs `{ erro
 |-------|---------|-------------|
 | `/api/user/me` | GET / PATCH | Profil courant. |
 | `/api/team-pot/sync` | POST | Synchro du pot d'équipe (cron `Bearer CRON_SECRET` ou admin ; `{ weekly: true }` force le récap, posté dans #office-life hors mode test). |
-| `/api/usage/monthly-report` | POST | Bilan mensuel de la consommation Claude en DM Slack à Arthur (cron `Bearer CRON_SECRET` ou admin). Body `{ month?: "YYYY-MM" (défaut : mois précédent, UTC), dryRun?: true (renvoie le texte sans l'envoyer) }`. |
 | `/api/settings/guide` | GET / POST | Guide prospection. |
 | `/api/settings/bot-guide` | GET / POST | Guide bot. |
 | `/api/settings/briefing-guide` | GET / POST | Guide briefing. |
@@ -1133,6 +1111,7 @@ Toutes scopées sur l'utilisateur (campagnes strictement perso). Erreurs `{ erro
 | `/api/admin/reset-guides` | POST | Réinitialise les guides par défaut. |
 
 ### Webhooks (entrants)
+| `/api/usage/monthly-report` | POST | Bilan mensuel de la consommation Claude en DM Slack à Arthur (cron `Bearer CRON_SECRET` ou admin). Body `{ month?: "YYYY-MM" (défaut : mois précédent, UTC), dryRun?: true (renvoie le texte sans l'envoyer) }`. |
 
 Voir section 11 pour les détails.
 
@@ -1289,7 +1268,6 @@ CREATE TABLE usage_logs (
   cache_write_tokens INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
--- user_id nullable depuis usage_logs_allow_null_user.sql (appels système : crons, webhooks)
 
 CREATE TABLE conversations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1311,6 +1289,7 @@ CREATE TABLE messages (
 CREATE TABLE guide_defaults (
   key TEXT PRIMARY KEY,         -- 'bot' | 'prospection' | 'briefing' | 'sales-coach' | 'model_preferences' | 'target_companies' | ...
   content TEXT NOT NULL
+-- user_id nullable depuis usage_logs_allow_null_user.sql (appels système : crons, webhooks)
 );
 
 -- Boîte à idées du dashboard, lue dans /admin/ideas.
@@ -1685,12 +1664,9 @@ Implémentées en tant que **Netlify Scheduled / Background Functions** dans [ne
 | `closed-lost-alerts-scheduled.mts` | `*/10 * * * *` | `runLostAlerts` ([lib/deals/lost-alert.ts](lib/deals/lost-alert.ts)) | — | Message dans #15-closed-lost pour chaque nouveau deal perdu. Aucune IA. Rien si `deal_lost_post = off`. |
 | `pipeline-review-scheduled.mts` | `0,30 7-9 * * 1-5` (fenêtre 9h-11h Paris vérifiée en code) | `pipeline-review-background` → `sendPipelineReviews` | `X-Internal-Secret` | **Pipeline review** des AE, premier jour ouvré après la lecture du lot de scoring. Rien si `pipeline_review = off`. |
 | `sales-coach-recover-stuck-scheduled.mts` | `*/10 * * * *` (toutes les 10 min) | `POST /api/sales-coach/recover-stuck` | `X-Cron-Secret` | Récupère les analyses Claap bloquées en `analyzing` depuis trop longtemps. |
-| `sales-coach-meeting-sweep-scheduled.mts` | `0 5 * * *` (chaque jour, 5h UTC) | `sales-coach-no-deal-background` (kind `sweep`) | `x-internal-secret` | **Balayage des meetings sans carte** (30 jours, exact, sans IA ni message) : rattrape les cartes créées après le meeting ; analyse silencieuse au-delà de 7 jours ([lib/sales-coach/no-deal.ts](lib/sales-coach/no-deal.ts)). |
-| `meeting-coverage-scheduled.mts` | `0 7 * * 1` (lundi, 7h UTC) | `meeting-coverage-background` | `x-internal-secret` | **Récap "Weekly meeting coverage"** en DM à Arthur ([lib/sales-coach/coverage.ts](lib/sales-coach/coverage.ts)) : meetings sans carte, meetings sur une carte perdue, R1 passés sans meeting Claap, analyses à relancer. Aucun appel LLM. |
 | `clients-weekly-refresh-scheduled.mts` | `0 4 * * 1` (lundi, 4h UTC) | `clients-weekly-refresh-background` | `X-Internal-Secret` | Sync billing en lot puis un refresh par client (Claap, HubSpot, Slack, news, fields, Next actions). |
 | `ae-activity-refresh-scheduled.mts` | `0 6 * * *` (tous les jours 6h UTC) | `POST /.netlify/functions/ae-activity-refresh-background` | `Bearer CRON_SECRET` | Recalcule le dashboard **AE Sales Activity** (activité HubSpot + revenu Sheet + Claap + Slack + note Claap mensuelle) pour tous les reps sales. **Aucun appel LLM** : tout est recalculé à chaque passage depuis les sources. Aussi déclenchable via le bouton "Refresh" (`X-Internal-Secret`), ou pour **un seul rep** via `{ ownerIds: [...] }` depuis `/api/me/dashboard/refresh`. |
 | `rag-insights-scheduled.mts` | `0 7 * * 1` (tous les lundis 7h UTC) | `POST /.netlify/functions/rag-insights-background` | `Bearer CRON_SECRET` | Analyse les nouveaux tours de CoachelloAI (**RAG Insights**), reconstruit le rapport de trous Notion et envoie le **recap Slack hebdo** (DM Arthur en test, + `RAG_INSIGHTS_RECIPIENTS` en prod). Aussi déclenchable via les boutons "Refresh analysis" / "Send Slack recap" de `/admin/rag` (`X-Internal-Secret`). |
-| `usage-report-scheduled.mts` | `0 7 1 * *` (le 1er du mois, 7h UTC) | `POST /api/usage/monthly-report` | `Bearer CRON_SECRET` | **Bilan mensuel du coût de l'IA** ([lib/usage/monthly-slack.ts](lib/usage/monthly-slack.ts)) : DM Slack à Arthur avec le coût du mois précédent par feature, par appel et par personne. Aucun appel LLM. |
 | `team-pot-sync-scheduled.mts` | `0 7-19 * * *` (toutes les heures, 8h-20h Paris) | `POST /api/team-pot/sync` | `Bearer CRON_SECRET` | **Pot d'équipe** ([lib/team-pot/sync.ts](lib/team-pot/sync.ts)) : relit l'onglet Factures, fige les paliers de 50k franchis et les annonce dans #office-life, récap le mercredi dès 11h, clôture le 31/12 à 20h. Inactif après le 31/12. Aucun appel LLM. |
 | `signals-sweep-scheduled.mts` | `0 5 * * *` (tous les jours 5h UTC) | `POST /.netlify/functions/signals-sweep-background` | `Bearer CRON_SECRET` | Sweep **Signals** : scan marché global, scoring Claude, dédup, recherche d'un lead joignable, insert des 10 meilleurs, rétention 14 j. |
 | `marketing-posts-scrape-scheduled.mts` | `0 6 * * 1` (tous les lundis 6h UTC) | `POST /.netlify/functions/marketing-posts-scrape-background` | `Bearer CRON_SECRET` | Scrape les posts LinkedIn des sources `LINKEDIN_OWN_POST_SOURCES` (dataset Bright Data, poll 6 min). |
@@ -1709,9 +1685,12 @@ Message Slack **privé** à chaque AE deux fois par mois, refondu le 2026-12-03 
 
 - **Quand** : 9h (Paris), premier jour ouvré après la lecture du lot de scoring du 1er et du 15. Pas de rattrapage les jours suivants : allumer le réglage en milieu de quinzaine n'envoie pas une vieille revue.
 - **À qui** : users porteurs du rôle `ae` et reliés à un owner HubSpot. Réglage `pipeline_review` : `off` (défaut), `test` (tout chez Arthur), `on`. Aucune variable Netlify.
+| `sales-coach-meeting-sweep-scheduled.mts` | `0 5 * * *` (chaque jour, 5h UTC) | `sales-coach-no-deal-background` (kind `sweep`) | `x-internal-secret` | **Balayage des meetings sans carte** (30 jours, exact, sans IA ni message) : rattrape les cartes créées après le meeting ; analyse silencieuse au-delà de 7 jours ([lib/sales-coach/no-deal.ts](lib/sales-coach/no-deal.ts)). |
+| `meeting-coverage-scheduled.mts` | `0 7 * * 1` (lundi, 7h UTC) | `meeting-coverage-background` | `x-internal-secret` | **Récap "Weekly meeting coverage"** en DM à Arthur ([lib/sales-coach/coverage.ts](lib/sales-coach/coverage.ts)) : meetings sans carte, meetings sur une carte perdue, R1 passés sans meeting Claap, analyses à relancer. Aucun appel LLM. |
 - **Périmètre** : cartes ouvertes de Prospection et Sales, hors To nurture, TEST et DEMO.
 - **Contenu** : résumé (cartes par colonne HubSpot, montant Sales, niveaux de score montés ou descendus depuis le scoring précédent, critère BANT qui manque le plus, cartes sans score), puis 3 rubriques de 3 deals au plus, un deal une seule fois :
   - *In Sales, but not solid yet* : pipeline Sales, score sous 60, critères sans aucune information du prospect ;
+| `usage-report-scheduled.mts` | `0 7 1 * *` (le 1er du mois, 7h UTC) | `POST /api/usage/monthly-report` | `Bearer CRON_SECRET` | **Bilan mensuel du coût de l'IA** ([lib/usage/monthly-slack.ts](lib/usage/monthly-slack.ts)) : DM Slack à Arthur avec le coût du mois précédent par feature, par appel et par personne. Aucun appel LLM. |
   - *Close to the next column* : Prospection, 10 points ou moins de la colonne suivante (hors RFP et Forced move, que le workflow ne déplace pas) ;
   - *No contact for 30+ days* : dernier contact HubSpot de 30 jours ou plus et aucune activité planifiée (avant la tâche HubSpot de Gaëlle à 60 jours). Prioritaire sur les deux autres.
 - ⚠ **Conventions** : tri par score, pas par montant (beaucoup de montants sont les 20 000 € par défaut) ; "rien de planifié" seul n'est pas une rubrique (plusieurs AE ne saisissent aucune activité) ; un score d'avant le BANT compte comme "not scored" ; R1 scheduled est compté mais jamais listé ; les niveaux viennent de `deal_score_history` (premier lot : 01/12/2026), donc la ligne "Since ..." apparaît à partir du 16/12.
