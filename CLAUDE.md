@@ -47,6 +47,13 @@ Précise et surcharge les règles communes de `../CLAUDE.md`.
     le designer d'agents s'en sert pour juger ce qui est faisable ;
   - un libellé dans `lib/chat/tool-labels.ts` ;
   - l'outil documenté dans le README (section CoachelloAI / Agents).
+- Le serveur MCP (`/api/mcp`, lecture seule) reprend automatiquement tout
+  module de `MODULES` : rien à faire, sauf si le module est générique (doublon
+  d'un connecteur Claude.ai) : l'ajouter alors à `MCP_EXCLUDED_MODULES` dans
+  `lib/mcp/tools.ts`.
+- **Tout outil qui écrit** (envoi, création, modification) est déclaré dans
+  `WRITE_TOOLS` (`lib/chat/tools/registry.ts`), sinon il fuit dans les agents
+  et dans le serveur MCP.
 - L'outil réutilise la logique de la feature (même lib, mêmes chiffres que
   l'écran) au lieu de la recalculer, applique la règle d'accès commune
   (`lib/chat/tools/viewer.ts` : un non-admin ne voit que ses données) et dit

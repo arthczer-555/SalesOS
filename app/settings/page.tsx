@@ -10,6 +10,7 @@ import { LockedGuideEditor } from "./_components/locked-guide-editor";
 import { SlackNameInput } from "./_components/slack-name-input";
 import { HubspotOwnerInput } from "./_components/hubspot-owner-input";
 import { SignatureEditor } from "./_components/signature-editor";
+import { McpTokens } from "./_components/mcp-tokens";
 import { normalizeSignature, type EmailSignature } from "@/lib/email/signature";
 import { DEFAULT_BOT_GUIDE } from "@/lib/guides/bot";
 import { DEFAULT_PROSPECTION_GUIDE } from "@/lib/guides/prospection";
@@ -174,6 +175,14 @@ export default async function SettingsPage() {
               <SlackNameInput initialValue={slackDisplayName} />
             </div>
           }
+        />
+
+        {/* Serveur MCP (lecture seule) : jetons personnels */}
+        <IntegrationCard
+          title="Claude (MCP)"
+          description="Read your CoachelloHQ data (clients, deals, revenue, activity) from Claude Code or another Claude client. Read-only, with the same access as in CoachelloAI."
+          status={null}
+          action={<McpTokens />}
         />
 
         {/* Signature email (page Prospection) */}

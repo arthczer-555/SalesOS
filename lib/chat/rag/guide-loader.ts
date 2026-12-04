@@ -28,6 +28,9 @@ export type GuidePack = {
   triggers: string;
   /** Corps du pack, sans le frontmatter. */
   body: string;
+  /** Variante servie au serveur MCP (ctx.surface === "mcp") quand le pack
+   *  dépend de l'environnement d'outils : seul notion_knowledge en a une. */
+  mcpBody?: string;
 };
 
 export type GuideBundle = {
@@ -119,6 +122,22 @@ const NOTION_KNOWLEDGE_ADAPTER = `ADAPTATION COACHELLOHQ (prime sur le guide ci-
 
 `;
 
+/**
+ * Même rôle pour le serveur MCP (app/api/mcp) : le client Claude lit Notion
+ * avec le connecteur Notion OFFICIEL (notion-fetch / notion-search, les noms
+ * du guide), pas avec nos outils. Il a aussi des outils d'écriture Notion :
+ * la lecture seule y est une consigne, pas une garantie technique.
+ */
+const NOTION_KNOWLEDGE_ADAPTER_MCP = `ADAPTATION SERVEUR MCP COACHELLOHQ (prime sur le guide ci-dessous en cas de conflit) :
+- Outils : lis les pages avec le connecteur Notion officiel de ton client (notion-fetch, notion-search). S'il n'est pas connecté, dis-le à l'utilisateur : ce serveur ne lit pas Notion lui-même.
+- LECTURE SEULE sur cette base : n'utilise jamais notion-create-pages, notion-update-page ni aucun autre outil d'écriture Notion, même sur demande. Les modes ÉCRITURE et DAILY MAJ se font en local dans le repo Coachello.RAG : explique-le et fournis un récap (quoi ajouter, page cible du registre).
+- Les fichiers modes/READ.md / WRITE.md / DAILY_MAJ.md ne sont lisibles que si tu travailles dans le repo Coachello.RAG. Sinon, mode LECTURE résumé : classe la question via le routage, balaye le registre §2 EN ENTIER et retiens TOUTES les pages plausibles, fetch-les TOUTES EN PARALLÈLE par leur ID (notion-fetch), descends par re-fetch, notion-search seulement si une page reste introuvable (en vérifiant qu'elle est dans l'arbre 🧭 DATABASE), lis chaque page en entier, réponds avec leur seul contenu en citant chaque page.
+- Combien de pages : une question ponctuelle (un chiffre, une définition) = 1 page. "Comment on fait X" / "guide-moi" / "il manque quoi" = 2 à 5 pages. Une tâche opérationnelle dans un outil = au minimum la page procédure/runbook, la ou les pages écran de l'outil, et la page qui-fait-quoi si un partage de rôles est en jeu.
+- La règle "pas de web, pas d'autres sources" du guide vaut UNIQUEMENT pour le contenu de la base Notion : les outils CoachelloHQ de ce serveur restent valables, et les questions mixtes doivent croiser les sources.
+- Question sur un client/compte : get_client (fiche client CoachelloHQ) fait foi, puis les outils deals et revenue de ce serveur. Les pages clients de la base Notion sont des USE CASES commerciaux, jamais l'état opérationnel d'un compte.
+
+`;
+
 function buildBundle(files: Record<string, string>, stale: boolean): GuideBundle {
   const packs = new Map<string, GuidePack>();
 
@@ -143,6 +162,7 @@ function buildBundle(files: Record<string, string>, stale: boolean): GuideBundle
         "La base de connaissance Coachello dans Notion : programmes, pricing, pédagogie, positionnement, finance interne, process, ET le fonctionnement du produit et de l'outil d'administration interne (admin.coachello.io : companies, users, coachs, settings/feature flags, sessions & rapports, facturation des coachs, CSM/analytics, modèle de données & API). Contient le registre des pages (avec IDs) et les règles de navigation/citation.",
       triggers: "pricing, programmes, pédagogie, positionnement, notre offre, comment on fait X chez Coachello, RFP, proposition, comment marche le produit / l'admin / le back-office, créer une company / un user / un coach, feature flags / settings d'une company, sessions / réservations / rapports, facturation des coachs, modèle de données / API",
       body: NOTION_KNOWLEDGE_ADAPTER + parseFrontmatter(files["AGENT_GUIDE.md"]).body,
+      mcpBody: NOTION_KNOWLEDGE_ADAPTER_MCP + parseFrontmatter(files["AGENT_GUIDE.md"]).body,
     });
   }
 
