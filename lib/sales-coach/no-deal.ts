@@ -198,7 +198,8 @@ async function claim(row: Row): Promise<NoDealCheck | null> {
 }
 
 function emailsOf(row: Row): { external: string[]; internal: string[]; all: string[] } {
-  const external = [...new Set((row.participants ?? []).map((p) => (p.email ?? "").toLowerCase().trim()).filter((e) => e.includes("@")))];
+  // Une adresse Coachello (.io, .ai...) n'est jamais externe.
+  const external = [...new Set((row.participants ?? []).map((p) => (p.email ?? "").toLowerCase().trim()).filter((e) => e.includes("@") && !/@coachello\.[a-z.]+$/.test(e)))];
   const internal = [...new Set([...(row.internal_emails ?? []), row.recorder_email ?? ""].map((e) => e.toLowerCase().trim()).filter((e) => e.includes("@")))];
   return { external, internal, all: [...external, ...internal] };
 }

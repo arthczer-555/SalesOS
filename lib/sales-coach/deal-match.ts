@@ -108,13 +108,19 @@ async function contactIdsByEmails(emails: string[]): Promise<string[]> {
   return (res.results ?? []).map((c) => String(c.id));
 }
 
+/**
+ * Emails externes d'un meeting : ni le domaine de la personne qui enregistre,
+ * ni un domaine Coachello quel qu'il soit (04/12/2026 : dinal@coachello.ai
+ * passait pour un externe, et son passage à un meeting Accenture rattachait
+ * un meeting d'investisseur à la carte Accenture par "meeting précédent").
+ */
 export function externalEmailsOf(participantEmails: string[], recorderEmail: string): string[] {
   const recorderDomain = recorderEmail.split("@")[1]?.toLowerCase();
   return [
     ...new Set(
       participantEmails
         .map((e) => e?.toLowerCase().trim())
-        .filter((e): e is string => !!e && e.includes("@") && (!recorderDomain || e.split("@")[1] !== recorderDomain)),
+        .filter((e): e is string => !!e && e.includes("@") && (!recorderDomain || e.split("@")[1] !== recorderDomain) && !/@coachello\.[a-z.]+$/.test(e)),
     ),
   ];
 }
