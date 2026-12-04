@@ -447,7 +447,8 @@ export function SynthesisTab({
             title="Talk ratio"
             right={
               <span style={{ fontSize: 11, color: COLORS.ink3 }}>
-                Coachello {talkRatio.internal_pct}% · Prospect {talkRatio.external_pct}%
+                Coachello {talkRatio.internal_pct}% · External {talkRatio.external_pct}%
+                {talkRatio.unknown_pct ? ` · Unidentified ${talkRatio.unknown_pct}%` : ""}
               </span>
             }
           />
@@ -463,6 +464,7 @@ export function SynthesisTab({
           >
             <div style={{ width: `${talkRatio.internal_pct}%`, background: "#6d28d9" }} />
             <div style={{ width: `${talkRatio.external_pct}%`, background: COLORS.ok }} />
+            {!!talkRatio.unknown_pct && <div style={{ width: `${talkRatio.unknown_pct}%`, background: COLORS.ink3 }} />}
           </div>
           {talkRatio.by_speaker.length > 0 && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 16px" }}>
@@ -473,13 +475,21 @@ export function SynthesisTab({
                     style={{
                       display: "inline-block",
                       verticalAlign: "middle",
-                      color: s.isInternal ? "#6d28d9" : COLORS.ok,
+                      color: s.isInternal ? "#6d28d9" : s.side === "unknown" ? COLORS.ink3 : COLORS.ok,
                       marginRight: 4,
                     }}
                   />
                   {s.name ?? s.email ?? "Speaker"} {s.pct}%
                 </span>
               ))}
+            </div>
+          )}
+          {!!talkRatio.long_internal_monologues?.length && (
+            <div style={{ fontSize: 11, color: COLORS.ink3, marginTop: 8 }}>
+              Coachello monologues of 2 min or more:{" "}
+              {talkRatio.long_internal_monologues
+                .map((m) => `${m.speaker} ${Math.floor(m.seconds / 60)}:${String(m.seconds % 60).padStart(2, "0")}`)
+                .join(", ")}
             </div>
           )}
         </Card>

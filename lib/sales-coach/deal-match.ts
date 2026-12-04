@@ -18,7 +18,10 @@
 //       qu'une carte ouverte (décision d'Arthur du 03/12)        -> company_match
 //   3c. meeting Claap précédent avec un des participants, rattaché à une carte
 //       encore ouverte (à confirmer)                              -> meeting_history
-//   4. à défaut, l'ancien résolveur (domaine, nom, IA), toujours "à confirmer"
+//   3c'. sinon, meeting CLIENT précédent avec un des participants, rattaché à
+//       sa carte cliente (gagnée ou Customer Success, 04/12)      -> meeting_history
+//   4. à défaut, l'ancien résolveur (domaine, nom, IA), toujours "à confirmer" ;
+//      il ne rend jamais une carte Closed lost (04/12)
 //
 // "Rapprochement sûr" (seul cas où le SalesOS déplace la carte ou écrit le
 // score sans demander) : méthode 1 à 3b' ou choix manuel, une seule carte
@@ -34,6 +37,7 @@ import {
   PIPELINE_IDS,
   isClosedStage,
   isCustomerSuccessPipelineId,
+  isLostStage,
   isProspectionPipeline,
   isSalesPipeline,
   isTestDealName,
@@ -264,11 +268,11 @@ const parisDay = (ms: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "E
 async function matchByMeetingHistory(externalEmails: string[], recordingId: string, testReplay: boolean): Promise<CardMatch | null> {
   if (!externalEmails.length) return null;
   const since = new Date(Date.now() - 365 * 86_400_000).toISOString();
-  const found: { id: string; hubspot_deal_id: string; meeting_started_at: string | null }[] = [];
+  const found: { id: string; hubspot_deal_id: string; meeting_started_at: string | null; audience: string | null }[] = [];
   for (const email of externalEmails.slice(0, 5)) {
     const { data, error } = await db
       .from("sales_coach_analyses")
-      .select("id, hubspot_deal_id, meeting_started_at, claap_recording_id")
+      .select("id, hubspot_deal_id, meeting_started_at, claap_recording_id, audience")
       // JSON explicite : .contains() avec un tableau produit un littéral de tableau Postgres, refusé sur du jsonb.
       .filter("participants", "cs", JSON.stringify([{ email }]))
       .not("hubspot_deal_id", "is", null)
@@ -280,14 +284,38 @@ async function matchByMeetingHistory(externalEmails: string[], recordingId: stri
     found.push(...((data ?? []) as typeof found));
   }
   if (!found.length) return null;
-  const open = (await readDealsLite(found.map((f) => f.hubspot_deal_id))).filter(isOpenSalesMotion).filter(visibleFor(testReplay));
-  if (!open.length) return null;
+  const deals = await readDealsLite(found.map((f) => f.hubspot_deal_id));
+  const open = deals.filter(isOpenSalesMotion).filter(visibleFor(testReplay));
+  if (!open.length) return matchClientHistory(found, deals, testReplay);
   const latest = found
     .filter((f) => open.some((d) => d.id === f.hubspot_deal_id))
     .sort((a, b) => (b.meeting_started_at ?? "").localeCompare(a.meeting_started_at ?? ""))[0];
   if (!latest) return null;
   const distinct = new Set(found.filter((f) => open.some((d) => d.id === f.hubspot_deal_id)).map((f) => f.hubspot_deal_id));
   return { dealId: latest.hubspot_deal_id, method: "meeting_history", detail: { fromAnalysisId: latest.id, openCards: distinct.size } };
+}
+
+/**
+ * 3c'. Aucune carte de vente ouverte, mais le meeting précédent avec cette
+ * personne était un meeting CLIENT rattaché à sa carte cliente (gagnée, ou
+ * pipeline Customer Success) : même carte (règle du 04/12/2026). Cas CRFEG :
+ * démo du 01/12 à une cliente restée sans carte alors que le meeting du 19/11
+ * avec la même personne était sur la carte CRFEG Closed won (ni le contact ni
+ * la société ne sont associés à cette carte dans HubSpot).
+ */
+function matchClientHistory(
+  found: { id: string; hubspot_deal_id: string; meeting_started_at: string | null; audience: string | null }[],
+  deals: DealLite[],
+  testReplay: boolean,
+): CardMatch | null {
+  const clientCards = deals
+    .filter((d) => d.wonFlag || (isCustomerSuccessPipelineId(d.pipeline) && !isLostStage(d.dealstage)))
+    .filter(visibleFor(testReplay));
+  const latest = found
+    .filter((f) => f.audience === "client" && clientCards.some((d) => d.id === f.hubspot_deal_id))
+    .sort((a, b) => (b.meeting_started_at ?? "").localeCompare(a.meeting_started_at ?? ""))[0];
+  if (!latest) return null;
+  return { dealId: latest.hubspot_deal_id, method: "meeting_history", detail: { fromAnalysisId: latest.id, client: true } };
 }
 
 /** Entreprises HubSpot dont le domaine est celui d'un participant externe. */

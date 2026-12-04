@@ -39,15 +39,16 @@ import { pipelineReviewTools } from "@/lib/chat/tools/pipeline-review";
 import { callUpdatesTools } from "@/lib/chat/tools/call-updates";
 import { closedLostTools } from "@/lib/chat/tools/closed-lost";
 import { aiUsageTools } from "@/lib/chat/tools/ai-usage";
+import { meetingCoverageTools } from "@/lib/chat/tools/meeting-coverage";
 import type { ToolModule } from "@/lib/chat/tools/types";
 import { WRITE_TOOLS } from "@/lib/chat/tools/registry";
 import type { AgentSourceKey } from "./sources";
 
 const MODULES_BY_SOURCE: Record<AgentSourceKey, ToolModule[]> = {
-  hubspot: [hubspotTools, salesActivityTools, lostDealsTools, dealQualificationTools, pipelineSyncTools, meetingAnnouncementsTools, accountMeetingsTools, pipelineReviewTools, callUpdatesTools, closedLostTools],
+  hubspot: [hubspotTools, salesActivityTools, lostDealsTools, dealQualificationTools, pipelineSyncTools, meetingAnnouncementsTools, accountMeetingsTools, pipelineReviewTools, callUpdatesTools, closedLostTools, meetingCoverageTools],
   clients: [clientsTools],
   revenue: [billingTools, revenueKpisTools, invoicesTools, revenuePlanTools, teamPotTools],
-  claap: [claapTools, accountMeetingsTools, callUpdatesTools],
+  claap: [claapTools, accountMeetingsTools, callUpdatesTools, meetingCoverageTools],
   slack: [slackTools, slackFeedsTools, meetingAnnouncementsTools],
   gmail: [gmailTools],
   drive: [driveTools],

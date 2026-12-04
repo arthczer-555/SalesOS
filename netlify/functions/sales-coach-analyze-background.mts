@@ -9,10 +9,12 @@ export default async (req: Request) => {
 
   let id: string | undefined;
   let transcriptUrl: string | undefined;
+  let silent = false;
   try {
-    const body = (await req.json()) as { id?: string; transcriptUrl?: string };
+    const body = (await req.json()) as { id?: string; transcriptUrl?: string; silent?: boolean };
     id = body.id;
     transcriptUrl = body.transcriptUrl;
+    silent = body.silent === true;
   } catch {
     console.error("[sales-coach-analyze-bg] invalid JSON body");
     return;
@@ -23,7 +25,7 @@ export default async (req: Request) => {
     return;
   }
 
-  const result = await runSalesCoachAnalysis(id, transcriptUrl);
+  const result = await runSalesCoachAnalysis(id, transcriptUrl, { silent });
   if (!result.ok) {
     console.error(`[sales-coach-analyze-bg] ${id} failed:`, result.error);
   } else if ("already" in result) {

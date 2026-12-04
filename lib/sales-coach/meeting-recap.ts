@@ -36,8 +36,13 @@ import {
   type BantScore,
 } from "@/lib/deals/bant";
 import type { KunaEntry } from "@/lib/deals/kuna";
+import { normalizeRecapBullets } from "./analysis-check";
+import { wrapPriorContext } from "./meeting-context";
 
-const DEFAULT_RECAP_MODEL = "claude-haiku-4-5-20251001";
+// Sonnet depuis le 04/12/2026 : sur Haiku 4.5, le récap inventait des faits
+// (programme et effectif d'un meeting précédent, titres de poste transférés à
+// la mauvaise personne). Surchargeable par model_preferences.meeting_recap.
+export const DEFAULT_RECAP_MODEL = "claude-sonnet-5-5";
 
 export type Audience = "client" | "prospect";
 
@@ -64,6 +69,8 @@ Règles dures :
 - Langue : la langue de sortie est imposée à la fin du message utilisateur (section « LANGUE DE SORTIE » ou « OUTPUT LANGUAGE »). Rédige les 5 sections dans cette langue, même si le transcript, le contexte HubSpot ou l'exemple ci-dessous sont dans une autre. Une réponse dans une autre langue est rejetée. Les labels (Context, Need, etc.) sont injectés côté client - ne les répète pas dans tes valeurs.
 - **Format STRICT de chaque section : 1 à 3 bullet points courts.** Un bullet = une ligne commençant par \`- \` (tiret + espace), MAX 15 mots, idéalement 8-12. Sépare chaque bullet par un VRAI saut de ligne (touche Entrée), JAMAIS par les caractères littéraux backslash-n. Aucune phrase composée, aucun paragraphe, aucun sous-bullet. Style télégraphique, dense, scannable en 5 secondes.
 - N'invente JAMAIS de chiffres, montants, noms, dates, industries, employés, localisations qui ne sont pas dans les sources fournies (transcript, deal HubSpot, société HubSpot, contacts HubSpot).
+- **Le récap ne décrit QUE ce meeting.** Le bloc « CONTEXTE CONNU AVANT CE MEETING » (HubSpot, meetings précédents) n'a pas été dit pendant le call : n'en reprends aucun fait (programme, effectif, chiffre, date) comme s'il venait de ce meeting. Il sert seulement à nommer un interlocuteur ou son rôle quand le call ne le dit pas, et un titre de poste ne s'attribue qu'à la personne qui porte exactement ce nom.
+- Le bloc « Faits du meeting » fait foi : date (calcule les dates relatives depuis elle, garde l'expression telle quelle si elle est vague, n'invente ni jour ni année), qui est Coachello, qui est externe, qui a parlé. Un externe d'une autre société que celle du deal (partenaire, cabinet) n'est ni Coachello ni le client : nomme-le comme tel. N'attribue aucune parole à quelqu'un qui n'a pas parlé, et attribue chaque demande à la personne qui l'a faite.
 - Si une section n'a vraiment rien d'utile à dire à partir des sources, **laisse-la complètement vide** (chaîne vide ""). Ne mets pas de phrase placeholder type "Aucun risque identifié" - préfère le vide. Mieux vaut un recap court et dense qu'un recap rempli de fluff.
 - Priorise impitoyablement : si tu hésites entre 2 et 3 bullets, garde 2. Le lecteur veut l'essentiel en 30 secondes max.
 - ${NO_EM_DASH_RULE}
@@ -123,8 +130,11 @@ Note les bullets : courts, factuels, scannables. Pas de "qui revient de Thaïlan
 export const meetingRecapTool: Anthropic.Tool = {
   name: "meeting_recap",
   description: "Recap structuré post-meeting (5 sections) dans la langue de sortie imposée.",
+  // Strict : sortie conforme garantie (Sonnet 5.5 n'accepte pas le tool_choice forcé).
+  strict: true,
   input_schema: {
     type: "object" as const,
+    additionalProperties: false,
     properties: {
       context: { type: "string", description: "Section Context - voir prompt système pour la structure exacte selon audience" },
       need: { type: "string", description: "Section Need (besoin prospect / client). Vide autorisé." },
@@ -152,6 +162,13 @@ export function repairRecap(recap: Partial<MeetingRecap> & { client_need?: strin
     const v = recap[k];
     if (typeof v === "string") out[k] = v.trim();
   }
+  return out;
+}
+
+/** Sortie fraîche du modèle : sections en puces "- " (format pas toujours tenu). */
+function normalizeRecap(recap: MeetingRecap): MeetingRecap {
+  const out = { ...recap };
+  for (const k of RECAP_FIELDS) out[k] = out[k] ? normalizeRecapBullets(out[k]) : "";
   return out;
 }
 
@@ -187,10 +204,13 @@ const CLOSED_WON_STAGE_KEYWORDS = ["closed won", "closedwon", "gagné", "gagne",
 
 /**
  * Decide whether a meeting belongs to a Client (closed-won OR a non-prospect
- * pipeline) or a Prospect. Defaults to "prospect" when no deal is attached.
+ * pipeline) or a Prospect. Sans deal : client si la société HubSpot du domaine
+ * est cliente (lifecycle "customer"), sinon prospect. Avant le 04/12 un meeting
+ * client sans carte (paramétrage d'un programme chez SF Group / Vinci) était
+ * analysé comme une vente, grille MEDDIC comprise.
  */
-export function resolveAudience(snapshot: DealSnapshot | null): Audience {
-  if (!snapshot) return "prospect";
+export function resolveAudience(snapshot: DealSnapshot | null, companyLifecycle?: string | null): Audience {
+  if (!snapshot) return (companyLifecycle ?? "").toLowerCase() === "customer" ? "client" : "prospect";
   if (snapshot.is_closed_won === true) return "client";
   // Par identifiant d'étape d'abord (bascule du 30/11 : les libellés changent).
   const role = stageRole(snapshot.stage);
@@ -207,15 +227,17 @@ export function resolveAudience(snapshot: DealSnapshot | null): Audience {
   return "prospect";
 }
 
+/**
+ * Meetings précédents du deal : titre et date seulement. Leurs résumés
+ * ressortaient comme faits du call dans le récap (CMA CGM, 03/12 : programme
+ * et effectif d'un meeting de juin).
+ */
 function renderPriorAnalysesForRecap(rows: PriorAnalysisRow[]): string {
   if (rows.length === 0) return "Aucun meeting Claap précédent analysé sur ce deal.";
-  const lines = [`## Historique meetings analysés sur ce deal (${rows.length})`];
+  const lines = [`## Meetings précédents sur ce deal (${rows.length}, titres seulement)`];
   for (const r of rows) {
     const date = r.meeting_started_at ? new Date(r.meeting_started_at).toLocaleDateString("fr-FR") : "?";
-    const score = r.score_global != null ? `${r.score_global}/10` : "?";
-    const summary = r.analysis?.summary?.slice(0, 200) ?? "";
-    lines.push(`- [${date}] ${r.meeting_title ?? "?"} (${r.meeting_kind ?? "?"}, ${score})`);
-    if (summary) lines.push(`  Résumé : ${summary}`);
+    lines.push(`- [${date}] ${r.meeting_title ?? "?"} (${r.meeting_kind ?? "?"})`);
   }
   return lines.join("\n");
 }
@@ -242,35 +264,33 @@ export async function generateMeetingRecap(args: {
   model?: string;
   /** Langue imposée, décidée une fois sur le transcript (voir language.ts). */
   outputLang: OutputLang;
+  /** Bloc "Faits du meeting" (lib/sales-coach/meeting-context.ts) : date, participants, qui a parlé. */
+  meetingFacts?: string | null;
 }): Promise<{ recap: MeetingRecap; usage: { input: number; output: number } }> {
   const model = args.model || DEFAULT_RECAP_MODEL;
 
   const sections: string[] = [
     `## Meeting à analyser`,
     `- Titre : ${args.meetingTitle ?? "?"}`,
-    `- Date : ${args.meetingStartedAt ?? "?"}`,
+    ...(args.meetingFacts ? [] : [`- Date : ${args.meetingStartedAt ?? "?"}`]),
     `- Audience : ${args.audience === "client" ? "CLIENT (compte existant)" : "PROSPECT (deal en cours)"}`,
   ];
+  if (args.meetingFacts) sections.push("", args.meetingFacts);
 
   if (args.audience === "prospect") {
-    sections.push("", renderDealContextForPrompt(args.dealSnapshot));
-    const scoreBlock = renderDealScoreForRecap(args.dealScore);
-    if (scoreBlock) sections.push("", scoreBlock);
-    sections.push("", renderPriorAnalysesForRecap(args.priorAnalyses));
+    const prior = [renderDealContextForPrompt(args.dealSnapshot), renderDealScoreForRecap(args.dealScore), renderPriorAnalysesForRecap(args.priorAnalyses)].filter(Boolean);
+    sections.push("", wrapPriorContext(prior.join("\n\n")));
   } else if (args.dealSnapshot) {
     // Client : on garde uniquement l'identité (nom du compte, contacts)
-    sections.push(
-      "",
-      `## Compte client`,
-      `- Nom : ${args.dealSnapshot.name || "?"}`,
-    );
+    const known: string[] = [`## Compte client`, `- Nom : ${args.dealSnapshot.name || "?"}`];
     if (args.dealSnapshot.contacts.length > 0) {
-      sections.push(`- Contacts connus :`);
+      known.push(`- Contacts connus :`);
       for (const c of args.dealSnapshot.contacts) {
         const name = `${c.firstname} ${c.lastname}`.trim() || c.email || "?";
-        sections.push(`  - ${name}${c.jobtitle ? ` - ${c.jobtitle}` : ""}`);
+        known.push(`  - ${name}${c.jobtitle ? ` - ${c.jobtitle}` : ""}`);
       }
     }
+    sections.push("", wrapPriorContext(known.join("\n")));
   }
 
   sections.push(
@@ -299,10 +319,19 @@ export async function generateMeetingRecap(args: {
 
     logUsage(args.userId, model, message.usage.input_tokens, message.usage.output_tokens, "sales_coach_recap");
 
+    // Sortie coupée : les dernières sections manqueraient sans que rien ne le dise.
+    if (message.stop_reason === "max_tokens") {
+      console.warn(`[meeting-recap] output truncated by ${model} (attempt ${attempt}/${MAX_LANG_ATTEMPTS}), retrying`);
+      continue;
+    }
     const toolBlock = message.content.find((b) => b.type === "tool_use");
-    if (!toolBlock || !("input" in toolBlock)) throw new Error("No tool_use block in recap response");
+    // tool_choice auto (Sonnet 5.5) : l'appel d'outil n'est pas garanti, on relance.
+    if (!toolBlock || !("input" in toolBlock)) {
+      console.warn(`[meeting-recap] no tool call from ${model} (attempt ${attempt}/${MAX_LANG_ATTEMPTS}), retrying`);
+      continue;
+    }
 
-    const recap = repairRecap(toolBlock.input as Partial<MeetingRecap>);
+    const recap = normalizeRecap(repairRecap(toolBlock.input as Partial<MeetingRecap>));
     const wrongLang = findLangMismatch(RECAP_FIELDS.map((k) => recap[k]), args.outputLang);
     if (!wrongLang) {
       return {
@@ -316,7 +345,7 @@ export async function generateMeetingRecap(args: {
     retryReminder = `\n\n${outputLangRetryReminder(args.outputLang)}`;
   }
   throw new Error(
-    `Meeting recap kept coming back in the wrong language (expected ${outputLangName(args.outputLang)}) after ${MAX_LANG_ATTEMPTS} attempts. Re-run the analysis.`,
+    `Meeting recap kept coming back truncated or in the wrong language (expected ${outputLangName(args.outputLang)}) after ${MAX_LANG_ATTEMPTS} attempts. Re-run the analysis.`,
   );
 }
 
@@ -483,17 +512,19 @@ export function formatDealScoreBlock(score: RecapDealScore, lang: "fr" | "en"): 
   return lines;
 }
 
-function buildParticipantsLabel(snapshot: DealSnapshot | null, fallbackParticipants: string[] | null): string | null {
-  // Prefer HubSpot contacts (named, with role) when available
+function buildParticipantsLabel(snapshot: DealSnapshot | null, meetingAttendees: string[] | null): string | null {
+  // Les invités externes du meeting d'abord : les contacts HubSpot de la carte
+  // ne sont pas forcément dans le call (MET Group, 04/12 : "my meeting with
+  // Cindy RENAUD", absente, alors que Zita Erős était là).
+  if (meetingAttendees && meetingAttendees.length > 0) {
+    return formatList(meetingAttendees.slice(0, 3));
+  }
   if (snapshot && snapshot.contacts.length > 0) {
     const names = snapshot.contacts
       .map((c) => `${c.firstname} ${c.lastname}`.trim() || c.email)
       .filter((n) => !!n)
       .slice(0, 3);
     if (names.length > 0) return formatList(names);
-  }
-  if (fallbackParticipants && fallbackParticipants.length > 0) {
-    return formatList(fallbackParticipants.slice(0, 3));
   }
   return null;
 }
@@ -542,13 +573,15 @@ export async function sendMeetingRecapSlack(
     : snapshot?.stage_label?.trim() || null;
   const ownerName = snapshot?.owner_name?.trim() || null;
 
-  // Participants list (from Claap participants stored on the row, or HubSpot contacts)
-  const fallbackParticipants = Array.isArray(row.participants)
-    ? (row.participants as Array<{ name?: string; email?: string }>)
+  // Invités externes du meeting Claap (hors Coachello, hors absents déclarés),
+  // à défaut les contacts HubSpot de la carte.
+  const meetingAttendees = Array.isArray(row.participants)
+    ? (row.participants as Array<{ name?: string | null; email?: string | null; attended?: boolean | null }>)
+        .filter((p) => p?.attended !== false && !(p?.email ?? "").toLowerCase().endsWith("@coachello.io"))
         .map((p) => p?.name?.trim() || p?.email?.trim() || "")
         .filter((s) => !!s)
     : null;
-  const participantsLabel = buildParticipantsLabel(snapshot, fallbackParticipants);
+  const participantsLabel = buildParticipantsLabel(snapshot, meetingAttendees);
 
   const appUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.URL || "").replace(/\/$/, "");
 

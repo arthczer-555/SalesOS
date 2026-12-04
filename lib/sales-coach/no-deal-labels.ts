@@ -22,10 +22,15 @@ export interface NoDealCheck {
   linked_deal_id?: string | null;
   linked_method?: string | null;
   linked_after_alert?: boolean;
+  /** Balayage quotidien (04/12/2026) : dernier passage, et rattachement sans DM pour un meeting de plus de 7 jours. */
+  swept_at?: string | null;
+  silent_attach?: boolean;
 }
 
 export const NO_DEAL_REASON_LABELS: Record<string, string> = {
   card_found: "a HubSpot card was found when re-checking",
+  card_found_by_sweep: "the card was created after the meeting and found by the daily check",
+  judged_later: "meeting from before 30 Nov 2026, classified afterwards (the old alert had already messaged the reps)",
   linked_elsewhere: "the meeting was linked to a card in the meantime",
   reminded_in_1y: "the #1y-new-meetings bot already reminded the rep",
   not_a_prospect_meeting: "not a sales meeting with a prospect",
@@ -62,7 +67,7 @@ export function noDealCheckSummary(check: NoDealCheck | null | undefined): strin
     case "alerted":
       return `Slack message sent${check.recipients?.length ? ` to ${check.recipients.join(", ")}` : ""}${test} on ${when(check.decided_at) ?? "?"}: create the card in HubSpot. HubSpot is re-checked every hour for 7 days.${verdict}`;
     case "linked":
-      return `Card found${check.linked_deal_id ? ` (${check.linked_deal_id})` : ""}: the analysis was started.`;
+      return `Card found${check.linked_deal_id ? ` (${check.linked_deal_id})` : ""}${check.reason === "card_found_by_sweep" ? " by the daily check" : ""}: the analysis was started${check.silent_attach ? " without a Slack recap (meeting older than 7 days)" : ""}.`;
     case "error":
       return `No message sent: the check failed (${check.reason ?? "error"}).`;
   }

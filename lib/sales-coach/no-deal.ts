@@ -218,8 +218,18 @@ async function resolveCard(row: Row, exactOnly: boolean): Promise<CardMatch> {
   });
 }
 
-/** Rattache la carte trouvée et lance l'analyse (qui enverra récap et debrief comme d'habitude). */
-async function attachAndAnalyze(row: Row, match: CardMatch, siteOrigin: string | null): Promise<boolean> {
+/**
+ * Champs posés AVANT l'analyse pour qu'elle ne parte pas sur Slack :
+ * sendSalesCoachSlack et sendMeetingRecapSlack s'arrêtent quand ils sont déjà
+ * posés. Sert au rattachement tardif d'un vieux meeting (balayage, corrections).
+ */
+export const SLACK_SILENCED = () => {
+  const now = new Date().toISOString();
+  return { slack_sent_at: now, meeting_recap_slack_sent_at: now } as const;
+};
+
+/** Rattache la carte trouvée et lance l'analyse (qui enverra récap et debrief comme d'habitude, sauf `silent`). */
+async function attachAndAnalyze(row: Row, match: CardMatch, siteOrigin: string | null, opts: { silent?: boolean } = {}): Promise<boolean> {
   if (!match.dealId) return false;
   const snapshot = await fetchDealContext(match.dealId).catch(() => null);
   const { data, error } = await db
@@ -231,6 +241,7 @@ async function attachAndAnalyze(row: Row, match: CardMatch, siteOrigin: string |
       status: "pending",
       error_message: null,
       updated_at: new Date().toISOString(),
+      ...(opts.silent ? SLACK_SILENCED() : {}),
     })
     .eq("id", row.id)
     .eq("status", "awaiting_manual_deal")
@@ -251,7 +262,7 @@ async function attachAndAnalyze(row: Row, match: CardMatch, siteOrigin: string |
   }
   const rec = await getClaapRecording(row.claap_recording_id).catch(() => null);
   const transcriptUrl = rec ? pickTranscriptUrl(rec) : null;
-  if (transcriptUrl) await triggerSalesCoachAnalysis({ origin: siteOrigin, id: row.id, transcriptUrl, logTag: "no-deal-attach" });
+  if (transcriptUrl) await triggerSalesCoachAnalysis({ origin: siteOrigin, id: row.id, transcriptUrl, logTag: "no-deal-attach", silent: opts.silent });
   return true;
 }
 
@@ -530,6 +541,90 @@ export async function processNoDealCheck(id: string, siteOrigin: string | null):
     }
     return finish({ status: "error", reason: errMsg(e).slice(0, 200) });
   }
+}
+
+// ── Balayage quotidien ──────────────────────────────────────────────────────
+//
+// Règle du 04/12/2026. Avant, un meeting resté sans carte n'était revérifié
+// qu'une fois (+30 min), puis pendant 7 jours après un DM. Une carte créée
+// plus tard ne récupérait jamais son meeting : BackerSkeie (meeting du 19/11,
+// carte du 23/11), Russell Stover (06/11, carte du 09/11). Chaque matin, les
+// meetings en attente des 30 derniers jours sont revérifiés en exact (sans IA,
+// sans message de ce module). Carte trouvée : rattachement et analyse ; le
+// récap et le debrief partent si le meeting a moins de 7 jours, sinon
+// l'analyse tourne en silencieux (le commercial n'a que faire d'un récap d'il
+// y a un mois) : ni Slack ni parcours de la carte, le rescoring régulier
+// reprend le score.
+
+export const SWEEP_WINDOW_DAYS = 30;
+const SWEEP_SILENT_AFTER_DAYS = 7;
+
+/** Meetings en attente de carte à revérifier (hors vérifications en cours). */
+export async function listAwaitingToSweep(limit = 200): Promise<string[]> {
+  const { data, error } = await db
+    .from("sales_coach_analyses")
+    .select("id, no_deal_check")
+    .eq("status", "awaiting_manual_deal")
+    .is("hubspot_deal_id", null)
+    .gte("meeting_started_at", new Date(Date.now() - SWEEP_WINDOW_DAYS * 86_400_000).toISOString())
+    .order("meeting_started_at", { ascending: false })
+    .limit(limit);
+  if (error) {
+    console.warn("[no-deal] sweep list failed:", error.message);
+    return [];
+  }
+  return ((data ?? []) as { id: string; no_deal_check: NoDealCheck | null }[])
+    .filter((r) => r.no_deal_check?.status !== "pending" && r.no_deal_check?.status !== "processing")
+    .map((r) => r.id);
+}
+
+/** Revérifie un meeting en attente. Ne lève jamais. */
+export async function sweepAwaitingMeeting(id: string, siteOrigin: string | null): Promise<NoDealOutcome> {
+  const row = await loadRow(id);
+  if (!row || row.status !== "awaiting_manual_deal" || row.hubspot_deal_id) return { id, status: "skipped", reason: "not_awaiting" };
+  const check = row.no_deal_check;
+  if (check?.status === "pending" || check?.status === "processing") return { id, status: "skipped", reason: "decision_pending" };
+  try {
+    const match = await resolveCard(row, true);
+    const now = new Date().toISOString();
+    if (!match.dealId) {
+      if (check) await writeCheck(id, { ...check, swept_at: now });
+      return { id, status: "skipped", reason: "no_card" };
+    }
+    const started = row.meeting_started_at ? Date.parse(row.meeting_started_at) : NaN;
+    const silent = !Number.isFinite(started) || Date.now() - started > SWEEP_SILENT_AFTER_DAYS * 86_400_000;
+    if (!(await attachAndAnalyze(row, match, siteOrigin, { silent }))) return { id, status: "skipped", reason: "not_attached" };
+    await writeCheck(id, {
+      ...(check ?? { due_at: now }),
+      status: "linked",
+      reason: "card_found_by_sweep",
+      linked_deal_id: match.dealId,
+      linked_method: match.method,
+      linked_after_alert: check?.status === "alerted",
+      lease_until: null,
+      decided_at: check?.decided_at ?? now,
+      swept_at: now,
+      silent_attach: silent,
+    });
+    console.log(`[no-deal/${id}] sweep: card ${match.dealId} found (${match.method ?? "?"}), analysis started${silent ? " without Slack" : ""}`);
+    return { id, status: "linked", reason: "card_found_by_sweep" };
+  } catch (e) {
+    console.warn(`[no-deal/${id}] sweep failed:`, errMsg(e));
+    return { id, status: "error", reason: errMsg(e).slice(0, 200) };
+  }
+}
+
+/** Balayage complet, lancé chaque matin par sales-coach-meeting-sweep-scheduled. */
+export async function sweepAwaitingMeetings(siteOrigin: string | null): Promise<{ checked: number; linked: string[]; errors: number }> {
+  const ids = await listAwaitingToSweep();
+  const linked: string[] = [];
+  let errors = 0;
+  for (const id of ids) {
+    const res = await sweepAwaitingMeeting(id, siteOrigin);
+    if (res.status === "linked") linked.push(id);
+    if (res.status === "error") errors++;
+  }
+  return { checked: ids.length, linked, errors };
 }
 
 /**

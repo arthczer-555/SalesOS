@@ -804,15 +804,26 @@ export const PUBLIC_EMAIL_DOMAINS_FOR_DEAL_LOOKUP = new Set([
 ]);
 
 // Pick the best deal among a candidate pool: prefer open (not closed) and the
-// most recently modified. Returns null only if the pool is empty.
+// most recently modified. Une carte Closed lost n'est JAMAIS choisie (règle du
+// 04/12/2026) : un meeting après une perte est une nouvelle opportunité, qui
+// demande une carte. Avant, CMA CGM (démo du 03/12) partait sur la carte perdue
+// de 2023 : analyse sur un vieux contexte et aucune alerte "créer la carte".
+// Une carte gagnée reste possible (meeting client). Null si aucune candidate
+// lisible : le meeting passe alors par la vérification "sans carte".
 async function pickBestDealId(dealIds: string[]): Promise<string | null> {
   if (dealIds.length === 0) return null;
-  if (dealIds.length === 1) return dealIds[0];
+  // Import tardif : pipeline-model importe lui-même ce fichier.
+  const { stageRole } = await import("@/lib/hubspot/pipeline-model");
+  const lostStage = (props: Record<string, string>) => {
+    const role = stageRole(props.dealstage);
+    if (role) return role === "lost";
+    return props.hs_is_closed === "true" && props.hs_is_closed_won !== "true";
+  };
 
   const details = await Promise.allSettled(
-    dealIds.map((id) =>
+    dealIds.slice(0, 50).map((id) =>
       hubspotFetch<{ id: string; properties: Record<string, string> }>(
-        `/crm/v3/objects/deals/${id}?properties=dealstage,hs_lastmodifieddate,hs_is_closed`,
+        `/crm/v3/objects/deals/${id}?properties=dealstage,hs_lastmodifieddate,hs_is_closed,hs_is_closed_won`,
       ),
     ),
   );
@@ -824,10 +835,12 @@ async function pickBestDealId(dealIds: string[]): Promise<string | null> {
     .map((d) => ({
       id: d.value.id,
       isClosed: d.value.properties.hs_is_closed === "true",
+      isLost: lostStage(d.value.properties),
       lastModified: d.value.properties.hs_lastmodifieddate ?? "",
-    }));
+    }))
+    .filter((c) => !c.isLost);
 
-  if (candidates.length === 0) return dealIds[0];
+  if (candidates.length === 0) return null;
   const open = candidates.filter((c) => !c.isClosed);
   const pool = open.length > 0 ? open : candidates;
   pool.sort((a, b) => b.lastModified.localeCompare(a.lastModified));

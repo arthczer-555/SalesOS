@@ -32,6 +32,8 @@ export async function triggerSalesCoachAnalysis(opts: {
   id: string;
   transcriptUrl: string;
   logTag: string;
+  /** Sans Slack ni parcours de la carte (runSalesCoachAnalysis, option silent). Fonction de fond seulement. */
+  silent?: boolean;
 }): Promise<{ ok: boolean; error?: string }> {
   const internalSecret = process.env.INTERNAL_SECRET;
   if (!internalSecret) {
@@ -44,7 +46,7 @@ export async function triggerSalesCoachAnalysis(opts: {
     ? `${opts.origin}/.netlify/functions/sales-coach-analyze-background`
     : `${opts.origin}/api/sales-coach/analyze/${opts.id}`;
   const body = isNetlifyEnv
-    ? JSON.stringify({ id: opts.id, transcriptUrl: opts.transcriptUrl })
+    ? JSON.stringify({ id: opts.id, transcriptUrl: opts.transcriptUrl, ...(opts.silent ? { silent: true } : {}) })
     : JSON.stringify({ transcriptUrl: opts.transcriptUrl });
 
   try {

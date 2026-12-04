@@ -13,6 +13,50 @@ export const MEETING_KINDS = [
 
 export type MeetingKind = (typeof MEETING_KINDS)[number];
 
+/**
+ * Schéma "strict" (structured outputs) : chaque objet porte
+ * additionalProperties: false et toutes ses propriétés en required. Sonnet 5.5
+ * refuse le tool_choice forcé ; en tool_choice auto, sans strict, il rendait
+ * les sous-objets d'un schéma aussi imbriqué que celui-ci en texte
+ * ("<parameter name=\"score\">3") au lieu d'objets (04/12/2026). Avec
+ * `strict: true` sur l'outil, l'API garantit une entrée conforme au schéma.
+ */
+export function strictSchema<T>(schema: T): T {
+  const walk = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!node || typeof node !== "object") return node;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) out[k] = k === "properties" && v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([pk, pv]) => [pk, walk(pv)])) : walk(v);
+    if (out.type === "object" && out.properties && typeof out.properties === "object") {
+      out.additionalProperties = false;
+      out.required = Object.keys(out.properties as Record<string, unknown>);
+    }
+    return out;
+  };
+  return walk(schema) as T;
+}
+
+// Règles communes au coaching prospect et client (04/12/2026), après une
+// relecture de 9 analyses contre leur transcript : partenaire pris pour
+// Coachello, personne muette créditée de questions, temps de parole inventé,
+// faits d'un meeting précédent ou de HubSpot servis comme dits dans le call,
+// chiffres inventés dans les recommandations, années fausses, citations
+// recousues. Le bloc "Faits du meeting" est construit en code
+// (lib/sales-coach/meeting-context.ts) et les citations sont vérifiées en code
+// (lib/sales-coach/analysis-check.ts).
+const ATTRIBUTION_RULES = `## Qui parle, et ce qui vient du call (NON NÉGOCIABLE)
+
+- Le bloc « Faits du meeting » du message utilisateur donne la date, qui est Coachello, qui est externe, qui a réellement parlé et le temps de parole mesuré. Il fait foi sur tout le reste.
+- Le coaching évalue la personne de Coachello qui mène le call (indiquée dans ce bloc), pas forcément celle qui a enregistré. Si plusieurs Coachello parlent, attribue chaque action à la bonne personne.
+- Un externe d'une autre société que celle du deal (cabinet, partenaire, revendeur, groupement) n'est pas Coachello : ses questions, propositions et engagements ne sont jamais crédités au commercial.
+- Ne prête aucune parole, question ou réaction à quelqu'un qui n'a pas parlé.
+- Ce que l'interlocuteur raconte spontanément n'est pas une action du commercial : un critère « question », « relance » ou « creusé » ne compte que si le commercial a lui-même posé la question.
+- Temps de parole et monologues : utilise uniquement les mesures du bloc, ne les estime jamais.
+- Le contexte HubSpot et les meetings précédents (bloc « CONTEXTE CONNU AVANT CE MEETING ») ne sont pas ce meeting : n'en reprends aucun fait (chiffre, effectif, nom de programme, date, titre de poste) comme s'il avait été dit pendant le call.
+- Aucun chiffre qui ne soit pas dans la transcription, y compris dans les recommandations, les coaching_priorities et les risques : pas d'objectif inventé (« viser 70 % d'adoption »), pas de montant ni d'effectif supposé.
+- Dates : calcule les dates relatives depuis la date du meeting donnée dans le bloc. Si l'expression est vague (« début d'année prochaine », « au deuxième semestre »), reprends-la telle quelle au lieu d'inventer un jour ou une année.
+- Citations (\`evidence\`, \`quote\` des \`key_moments\`) : copiées MOT POUR MOT d'une seule prise de parole de la transcription, 20 mots au plus, sans recoudre deux répliques ni deux personnes, sans corriger ni traduire. Le code les recherche dans la transcription : une citation introuvable est effacée, et un moment clé sans citation exacte est retiré. S'il n'y a rien à citer, mets une chaîne vide plutôt qu'une paraphrase.`;
+
 export const SALES_COACH_SYSTEM_PROMPT = `Tu es un coach senior pour les équipes commerciales B2B de Coachello (plateforme d'AI + human coaching pour leadership, mobilité interne, management).
 Tu analyses la transcription d'un meeting de vente (discovery, démo, négociation, closing…) entre un commercial Coachello et un prospect.
 Ton objectif : produire un debrief structuré, actionnable, honnête et factuel, basé uniquement sur ce qui est réellement dit dans la transcription, enrichi du contexte du deal HubSpot quand il est fourni.
@@ -23,12 +67,14 @@ La langue de sortie est imposée à la fin du message utilisateur (section « LA
 
 Règles absolues :
 - Ne jamais inventer. Si une information n'est pas dans la transcription ou dans le contexte deal, ne la cite pas.
-- Pour chaque axe noté, cite dans "evidence" un extrait court (≤ 15 mots) ou une paraphrase précise tirée du transcript.
+- Pour chaque axe noté, cite dans "evidence" un extrait exact (20 mots au plus) copié de la transcription, ou laisse une chaîne vide s'il n'y a rien à citer.
 - Dans "explanation" : 3-5 phrases qui expliquent POURQUOI cette note, ce qui a été fait ou raté précisément.
 - Dans "recommendation" : 1 action concrète et spécifique à mener au prochain call/message sur CET axe. Pas des banalités.
 - Sois juste, ni dur ni complaisant. Une note se mérite par des faits observables dans le transcript, pas par une impression générale.
 - "notes" : 1-2 phrases qualitatives synthétiques, 25 mots maximum.
 - "score" : de 0 à 10.
+
+${ATTRIBUTION_RULES}
 
 ## Règle de ponctuation (NON NÉGOCIABLE)
 
@@ -142,188 +188,102 @@ Top 3 actions ultra-concrètes à faire différemment ou en plus au prochain cal
 - **strengths** : 3 points où le commercial a été bon, formulés courts (ex : "Opening structuré, agenda clair en 30s").
 - **weaknesses** : 3 points à travailler, formulés courts et précis (pas "discovery faible" mais "Pas de challenge sur le budget").
 
-Ces deux listes alimentent un récap visuel : sois bref et concret. Respecte le format défini plus haut (6 à 15 mots, verbe ou nom + objet précis).
+Ces deux listes alimentent un récap visuel : sois bref et concret. Respecte le format défini plus haut (6 à 15 mots, verbe ou nom + objet précis). Les deux listes sont TOUJOURS remplies (3 entrées chacune), comme \`coaching_priorities\` et \`key_moments\` : une réponse sans elles est rejetée. Avant d'écrire une faiblesse, vérifie dans la transcription que le commercial n'a pas fait la chose (une faiblesse "pas de question sur le budget" alors que la question a été posée est une erreur grave).
 
 ## 7. key_moments (frise temporelle)
 
 4 à 6 moments-pivots du meeting, chacun avec :
-- **timestamp_seconds** : seconde dans le meeting (depuis le début).
-- **kind** : engagement / objection / pivot / doubt / next_step / concession.
-- **label** : 1 phrase courte qui résume le moment.
-- **quote** : citation ≤15 mots du transcript.
-
-Si la transcription n'a pas de timestamps, mets 0 partout.
+- **timestamp_seconds** : mets l'horodatage de la réplique si tu le lis, le code le recalcule de toute façon depuis la citation.
+- **kind** : engagement / objection / pivot / doubt / next_step / concession (aucune autre valeur).
+- **label** : 1 phrase courte qui résume le moment, en attribuant chaque parole à la bonne personne.
+- **quote** : citation exacte de 20 mots au plus, copiée d'une seule réplique (voir les règles de citation plus haut).
 
 Utilise l'outil sales_coach_analysis pour retourner ton analyse.`;
 
-const axisSchema = {
+// Schéma de l'outil en LISTES À CLÉ (04/12/2026) : `axes: [{ axis: "opening", ... }]`
+// plutôt qu'un objet par axe. Sonnet 5.5 exige `strict: true` (pas de
+// tool_choice forcé) et le schéma à objets nommés dépassait la taille de
+// grammaire acceptée par l'API ("compiled grammar is too large"). Une seule
+// définition d'objet par grille suffit ici ; analysisFromToolInput() remet la
+// forme nommée stockée en base et lue par l'interface (axes.opening...).
+const keyedScore = (keyName: string, keys: readonly string[], keyDescription: string, withEvidence: boolean) => ({
   type: "object" as const,
   properties: {
+    [keyName]: { type: "string", enum: [...keys], description: keyDescription },
     score: { type: "number", description: "0-10" },
-    notes: { type: "string", description: "1-2 phrases qualitatives synthétiques" },
-    evidence: { type: "string", description: "Extrait ≤15 mots ou paraphrase précise du transcript" },
-    explanation: { type: "string", description: "3-5 phrases : POURQUOI cette note, précisément" },
-    recommendation: { type: "string", description: "1 action concrète à mener au prochain call sur cet axe" },
+    notes: { type: "string", description: "1-2 phrases qualitatives synthétiques, 25 mots maximum" },
+    ...(withEvidence
+      ? {
+          evidence: { type: "string", description: "Extrait exact (20 mots au plus) copié d'une seule réplique de la transcription, ou chaîne vide" },
+          explanation: { type: "string", description: "3-5 phrases : POURQUOI cette note, critères remplis et manquants" },
+        }
+      : {}),
+    recommendation: { type: "string", description: "1 action concrète à mener au prochain échange sur ce point" },
   },
-  required: ["score", "notes", "evidence", "explanation", "recommendation"],
+});
+
+const keyMomentsSchema = {
+  type: "array",
+  description: "4-6 moments-pivots du meeting",
+  items: {
+    type: "object" as const,
+    properties: {
+      timestamp_seconds: { type: "number", description: "Seconde dans le meeting (recalculée par le code depuis la citation)" },
+      kind: { type: "string", enum: ["engagement", "objection", "pivot", "doubt", "next_step", "concession"] },
+      label: { type: "string", description: "1 phrase qui résume le moment" },
+      quote: { type: "string", description: "Citation exacte (20 mots au plus) d'une seule réplique" },
+    },
+  },
 };
 
-const meddicSchema = {
-  type: "object" as const,
-  properties: {
-    score: { type: "number", description: "0-10 (0 si non observable dans ce meeting_kind)" },
-    notes: { type: "string" },
-    evidence: { type: "string", description: "Extrait ≤15 mots ou paraphrase du transcript" },
-    explanation: { type: "string", description: "Ce qui a été fait/raté sur cette dimension" },
-    recommendation: { type: "string", description: "Prochaine action sur cette dimension" },
-  },
-  required: ["score", "notes", "evidence", "explanation", "recommendation"],
-};
+const stringList = (description: string) => ({ type: "array", description, items: { type: "string" } });
 
 export const salesCoachTool: Anthropic.Tool = {
   name: "sales_coach_analysis",
   description: "Retourne l'analyse coaching structurée du meeting commercial",
-  input_schema: {
+  strict: true,
+  input_schema: strictSchema({
     type: "object" as const,
     properties: {
-      meeting_kind: {
-        type: "string",
-        enum: [...MEETING_KINDS],
-        description: "Type de meeting inféré",
-      },
-      meeting_kind_reasoning: {
-        type: "string",
-        description: "1 phrase qui justifie la classification",
-      },
-      summary: {
-        type: "string",
-        description: "2-3 phrases : ce qui a été bien fait + principal point à travailler",
-      },
+      meeting_kind: { type: "string", enum: [...MEETING_KINDS], description: "Type de meeting inféré" },
+      meeting_kind_reasoning: { type: "string", description: "1 phrase qui justifie la classification" },
+      summary: { type: "string", description: "2-3 phrases : ce qui a été bien fait + principal point à travailler" },
       axes: {
-        type: "object",
-        properties: {
-          opening: axisSchema,
-          discovery: axisSchema,
-          active_listening: axisSchema,
-          value_articulation: axisSchema,
-          objection_handling: axisSchema,
-          next_steps: axisSchema,
-        },
-        required: ["opening", "discovery", "active_listening", "value_articulation", "objection_handling", "next_steps"],
+        type: "array",
+        description: "Grille 6 axes coaching : exactement une entrée par axe (opening, discovery, active_listening, value_articulation, objection_handling, next_steps)",
+        items: keyedScore("axis", ["opening", "discovery", "active_listening", "value_articulation", "objection_handling", "next_steps"], "Axe noté", true),
       },
       meddic: {
-        type: "object",
-        description: "Grille MEDDIC, toujours remplie. N/A explicite si non observable.",
-        properties: {
-          metrics: meddicSchema,
-          economic_buyer: meddicSchema,
-          decision_criteria: meddicSchema,
-          decision_process: meddicSchema,
-          identify_pain: meddicSchema,
-          champion: meddicSchema,
-        },
-        required: ["metrics", "economic_buyer", "decision_criteria", "decision_process", "identify_pain", "champion"],
+        type: "array",
+        description: "Grille MEDDIC, toujours remplie : exactement une entrée par dimension (metrics, economic_buyer, decision_criteria, decision_process, identify_pain, champion). N/A explicite (score 0) si non observable.",
+        items: keyedScore("dimension", ["metrics", "economic_buyer", "decision_criteria", "decision_process", "identify_pain", "champion"], "Dimension MEDDIC", true),
       },
       bosche: {
-        type: "object",
-        description: "Grille BOSCHE, remplie uniquement pour les discoveries. Sinon scores à 0 et notes='N/A'.",
+        type: "object" as const,
+        description: "Grille BOSCHE, remplie uniquement pour les discoveries. Sinon scores à 0 et notes 'N/A'.",
         properties: {
-          business: {
-            type: "object",
-            properties: {
-              score: { type: "number" },
-              notes: { type: "string" },
-              recommendation: { type: "string", description: "1 action concrète à mener au prochain call sur cette dimension" },
-            },
-            required: ["score", "notes", "recommendation"],
-          },
-          organization: {
-            type: "object",
-            properties: {
-              score: { type: "number" },
-              notes: { type: "string" },
-              recommendation: { type: "string", description: "1 action concrète à mener au prochain call sur cette dimension" },
-            },
-            required: ["score", "notes", "recommendation"],
-          },
-          skills: {
-            type: "object",
-            properties: {
-              score: { type: "number" },
-              notes: { type: "string" },
-              recommendation: { type: "string", description: "1 action concrète à mener au prochain call sur cette dimension" },
-            },
-            required: ["score", "notes", "recommendation"],
-          },
-          consequences: {
-            type: "object",
-            properties: {
-              score: { type: "number" },
-              notes: { type: "string" },
-              recommendation: { type: "string", description: "1 action concrète à mener au prochain call sur cette dimension" },
-            },
-            required: ["score", "notes", "recommendation"],
-          },
-          human_economic: {
-            type: "object",
-            properties: {
-              score: { type: "number" },
-              notes: { type: "string" },
-              recommendation: { type: "string", description: "1 action concrète à mener au prochain call sur cette dimension" },
-            },
-            required: ["score", "notes", "recommendation"],
+          dimensions: {
+            type: "array",
+            description: "Exactement une entrée par dimension : business, organization, skills, consequences, human_economic",
+            items: keyedScore("dimension", ["business", "organization", "skills", "consequences", "human_economic"], "Dimension BOSCHE", false),
           },
           trigger_identified: {
-            type: "string",
-            description: "Leadership Transitions | Talent Pipeline | Execution Pressure | Strategic Transformation | Executive Complexity | null",
+            anyOf: [
+              { type: "string", enum: ["Leadership Transitions", "Talent Pipeline", "Execution Pressure", "Strategic Transformation", "Executive Complexity"] },
+              { type: "null" },
+            ],
+            description: "Trigger Coachello identifié, ou null si aucun trigger clair",
           },
-          exit_criteria_met: {
-            type: "boolean",
-            description: "true si ≥2 implications négatives verbalisées par le prospect ET besoin d'accompagnement exprimé",
-          },
-        },
-        required: ["business", "organization", "skills", "consequences", "human_economic", "trigger_identified", "exit_criteria_met"],
-      },
-      coaching_priorities: {
-        type: "array",
-        description: "Top 3 actions concrètes pour le prochain call",
-        items: { type: "string" },
-      },
-      risks: {
-        type: "array",
-        description: "Risques identifiés sur le deal depuis la transcription",
-        items: { type: "string" },
-      },
-      strengths: {
-        type: "array",
-        description: "3 points où le commercial a été bon (formulés courts)",
-        items: { type: "string" },
-      },
-      weaknesses: {
-        type: "array",
-        description: "3 points à travailler (courts et précis)",
-        items: { type: "string" },
-      },
-      key_moments: {
-        type: "array",
-        description: "4-6 moments-pivots du meeting avec timestamp",
-        items: {
-          type: "object",
-          properties: {
-            timestamp_seconds: { type: "number", description: "Seconde dans le meeting (0 si inconnu)" },
-            kind: {
-              type: "string",
-              enum: ["engagement", "objection", "pivot", "doubt", "next_step", "concession"],
-            },
-            label: { type: "string", description: "1 phrase qui résume le moment" },
-            quote: { type: "string", description: "Citation ≤15 mots" },
-          },
-          required: ["timestamp_seconds", "kind", "label", "quote"],
+          exit_criteria_met: { type: "boolean", description: "true si 2 implications négatives ou plus verbalisées par le prospect ET besoin d'accompagnement exprimé" },
         },
       },
+      coaching_priorities: stringList("Top 3 actions concrètes pour le prochain call"),
+      risks: stringList("Risques identifiés sur le deal depuis la transcription"),
+      strengths: stringList("3 points où le commercial a été bon (formulés courts)"),
+      weaknesses: stringList("3 points à travailler (courts et précis)"),
+      key_moments: keyMomentsSchema,
     },
-    required: ["meeting_kind", "meeting_kind_reasoning", "summary", "axes", "meddic", "bosche", "coaching_priorities", "risks", "strengths", "weaknesses", "key_moments"],
-  },
+  }),
 };
 
 export type AxisScore = {
@@ -864,17 +824,27 @@ function hasNamedShape(obj: unknown, expectedKeys: readonly string[]): boolean {
   });
 }
 
+/**
+ * Listes de synthèse toujours remplies. Sans ce contrôle, 20 analyses prospect
+ * sur 48 (novembre 2026) sont parties sans faiblesse, et 16 sans risque ni
+ * moment clé : sortie coupée en fin de génération, jamais détectée.
+ */
+function hasSynthesisLists(analysis: Partial<AnySalesCoachAnalysis>): boolean {
+  const filled = (v: unknown) => Array.isArray(v) && v.some((x) => (typeof x === "string" ? x.trim().length > 0 : !!x));
+  return filled(analysis.strengths) && filled(analysis.weaknesses) && filled(analysis.coaching_priorities) && filled(analysis.key_moments);
+}
+
 export function isProspectAnalysisShapeValid(analysis: Partial<SalesCoachAnalysis>): boolean {
   if (!hasNamedShape(analysis.axes, PROSPECT_AXES_KEYS)) return false;
   if (!hasNamedShape(analysis.meddic, MEDDIC_KEYS)) return false;
   if (isDiscoveryKind(analysis.meeting_kind ?? null)) {
     if (!hasNamedShape(analysis.bosche, BOSCHE_DIMENSION_KEYS)) return false;
   }
-  return true;
+  return hasSynthesisLists(analysis);
 }
 
 export function isClientAnalysisShapeValid(analysis: Partial<ClientSalesCoachAnalysis>): boolean {
-  return hasNamedShape(analysis.axes, CLIENT_AXES_KEYS);
+  return hasNamedShape(analysis.axes, CLIENT_AXES_KEYS) && hasSynthesisLists(analysis);
 }
 
 export const MEETING_KIND_LABELS: Record<MeetingKind, string> = {
@@ -961,12 +931,14 @@ La langue de sortie est imposée à la fin du message utilisateur (section « LA
 
 Règles absolues :
 - Ne jamais inventer. Si une information n'est pas dans la transcription ou dans le contexte deal, ne la cite pas.
-- Pour chaque axe noté, cite dans "evidence" un extrait court (≤ 15 mots) ou une paraphrase précise tirée du transcript.
+- Pour chaque axe noté, cite dans "evidence" un extrait exact (20 mots au plus) copié de la transcription, ou laisse une chaîne vide s'il n'y a rien à citer.
 - Dans "explanation" : 3-5 phrases qui expliquent POURQUOI cette note, précisément.
 - Dans "recommendation" : 1 action CS concrète et spécifique à mener au prochain touchpoint sur CET axe. Pas des banalités.
 - Sois juste, ni dur ni complaisant. Une note se mérite par des faits observables dans le transcript, pas par une impression générale.
 - "notes" : 1-2 phrases qualitatives synthétiques, 25 mots maximum.
 - "score" : 0 à 10.
+
+${ATTRIBUTION_RULES}
 
 ## Règle de ponctuation (NON NÉGOCIABLE)
 
@@ -1050,101 +1022,82 @@ Top 3 actions ultra-concrètes pour le prochain touchpoint CS. Pas des banalité
 - **strengths** : 3 points où le CSM/AE a été bon, formulés courts (ex : "Rappel ROI chiffré en 30s d'ouverture").
 - **weaknesses** : 3 points à travailler, courts et précis (pas "value reinforcement faible" mais "Pas de chiffres d'usage cités sur les 3 derniers mois").
 
+Les deux listes sont TOUJOURS remplies (3 entrées chacune), comme \`coaching_priorities\` et \`key_moments\` : une réponse sans elles est rejetée. Avant d'écrire une faiblesse, vérifie dans la transcription que la personne n'a pas fait la chose.
+
 ## 6. key_moments (frise temporelle)
 
 4 à 6 moments-pivots du meeting, chacun avec :
-- **timestamp_seconds** : seconde dans le meeting (0 si inconnu).
-- **kind** : engagement / objection / pivot / doubt / next_step / concession.
-- **label** : 1 phrase courte qui résume le moment.
-- **quote** : citation ≤15 mots du transcript.
+- **timestamp_seconds** : mets l'horodatage de la réplique si tu le lis, le code le recalcule de toute façon depuis la citation.
+- **kind** : engagement / objection / pivot / doubt / next_step / concession (aucune autre valeur).
+- **label** : 1 phrase courte qui résume le moment, en attribuant chaque parole à la bonne personne.
+- **quote** : citation exacte de 20 mots au plus, copiée d'une seule réplique (voir les règles de citation plus haut).
 
 Utilise l'outil sales_coach_client_analysis pour retourner ton analyse.`;
-
-const customerHealthSchema = {
-  type: "object" as const,
-  properties: {
-    relationship: { type: "string", description: "1-3 phrases sur la santé de la relation (champion, multi-threading, confiance). Chaîne vide si aucun signal." },
-    adoption: { type: "string", description: "1-3 phrases sur l'usage produit / engagement avec le programme." },
-    sentiment: { type: "string", description: "1-3 phrases sur la satisfaction implicite (positif/neutre/préoccupé)." },
-    expansion_signals: { type: "string", description: "1-3 phrases sur les ouvertures d'expansion (autres équipes, nouveaux use cases)." },
-    risk_flags: { type: "string", description: "1-3 phrases sur les signaux de churn / désengagement." },
-  },
-  required: ["relationship", "adoption", "sentiment", "expansion_signals", "risk_flags"],
-};
 
 export const clientSalesCoachTool: Anthropic.Tool = {
   name: "sales_coach_client_analysis",
   description: "Retourne l'analyse coaching CS structurée du meeting client",
-  input_schema: {
+  strict: true,
+  input_schema: strictSchema({
     type: "object" as const,
     properties: {
-      meeting_kind: {
-        type: "string",
-        enum: [...CLIENT_MEETING_KINDS],
-        description: "Type de meeting client inféré",
-      },
-      meeting_kind_reasoning: {
-        type: "string",
-        description: "1 phrase qui justifie la classification",
-      },
-      summary: {
-        type: "string",
-        description: "2-3 phrases : bien fait + principal point à travailler côté CS",
-      },
+      meeting_kind: { type: "string", enum: [...CLIENT_MEETING_KINDS], description: "Type de meeting client inféré" },
+      meeting_kind_reasoning: { type: "string", description: "1 phrase qui justifie la classification" },
+      summary: { type: "string", description: "2-3 phrases : bien fait + principal point à travailler côté CS" },
       axes: {
-        type: "object",
+        type: "array",
+        description: "Grille 6 axes : exactement une entrée par axe (opening, discovery, active_listening, value_reinforcement, expansion_discovery, next_steps)",
+        items: keyedScore("axis", ["opening", "discovery", "active_listening", "value_reinforcement", "expansion_discovery", "next_steps"], "Axe noté", true),
+      },
+      customer_health: {
+        type: "object" as const,
         properties: {
-          opening: axisSchema,
-          discovery: axisSchema,
-          active_listening: axisSchema,
-          value_reinforcement: axisSchema,
-          expansion_discovery: axisSchema,
-          next_steps: axisSchema,
-        },
-        required: ["opening", "discovery", "active_listening", "value_reinforcement", "expansion_discovery", "next_steps"],
-      },
-      customer_health: customerHealthSchema,
-      coaching_priorities: {
-        type: "array",
-        description: "Top 3 actions concrètes pour le prochain touchpoint CS",
-        items: { type: "string" },
-      },
-      risks: {
-        type: "array",
-        description: "Risques compte / churn identifiés depuis la transcription",
-        items: { type: "string" },
-      },
-      strengths: {
-        type: "array",
-        description: "3 points où le CSM/AE a été bon (formulés courts)",
-        items: { type: "string" },
-      },
-      weaknesses: {
-        type: "array",
-        description: "3 points à travailler (courts et précis)",
-        items: { type: "string" },
-      },
-      key_moments: {
-        type: "array",
-        description: "4-6 moments-pivots du meeting avec timestamp",
-        items: {
-          type: "object",
-          properties: {
-            timestamp_seconds: { type: "number", description: "Seconde dans le meeting (0 si inconnu)" },
-            kind: {
-              type: "string",
-              enum: ["engagement", "objection", "pivot", "doubt", "next_step", "concession"],
-            },
-            label: { type: "string" },
-            quote: { type: "string", description: "Citation ≤15 mots" },
-          },
-          required: ["timestamp_seconds", "kind", "label", "quote"],
+          relationship: { type: "string", description: "1-3 phrases sur la santé de la relation (champion, multi-threading, confiance). Chaîne vide si aucun signal." },
+          adoption: { type: "string", description: "1-3 phrases sur l'usage produit / engagement avec le programme." },
+          sentiment: { type: "string", description: "1-3 phrases sur la satisfaction implicite (positif/neutre/préoccupé)." },
+          expansion_signals: { type: "string", description: "1-3 phrases sur les ouvertures d'expansion (autres équipes, nouveaux use cases)." },
+          risk_flags: { type: "string", description: "1-3 phrases sur les signaux de churn / désengagement." },
         },
       },
+      coaching_priorities: stringList("Top 3 actions concrètes pour le prochain touchpoint CS"),
+      risks: stringList("Risques compte / churn identifiés depuis la transcription"),
+      strengths: stringList("3 points où le CSM/AE a été bon (formulés courts)"),
+      weaknesses: stringList("3 points à travailler (courts et précis)"),
+      key_moments: keyMomentsSchema,
     },
-    required: ["meeting_kind", "meeting_kind_reasoning", "summary", "axes", "customer_health", "coaching_priorities", "risks", "strengths", "weaknesses", "key_moments"],
-  },
+  }),
 };
+
+/**
+ * Sortie de l'outil (listes à clé) -> forme nommée stockée en base et lue par
+ * l'interface : axes.opening, meddic.metrics, bosche.business... Une entrée en
+ * double garde la première ; une entrée manquante laisse le trou, que la
+ * validation de forme détecte (nouvel essai). Une sortie déjà nommée (anciens
+ * modèles, analyses stockées) passe telle quelle.
+ */
+export function analysisFromToolInput(input: unknown): unknown {
+  if (!input || typeof input !== "object") return input;
+  const src = input as Record<string, unknown>;
+  const keyed = (list: unknown, keyName: string, drop: string[] = [keyName]) => {
+    if (!Array.isArray(list)) return list;
+    const out: Record<string, unknown> = {};
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const k = (item as Record<string, unknown>)[keyName];
+      if (typeof k !== "string" || k in out) continue;
+      out[k] = Object.fromEntries(Object.entries(item as Record<string, unknown>).filter(([f]) => !drop.includes(f)));
+    }
+    return out;
+  };
+  const result: Record<string, unknown> = { ...src, axes: keyed(src.axes, "axis") };
+  if ("meddic" in src) result.meddic = keyed(src.meddic, "dimension");
+  const b = src.bosche as Record<string, unknown> | undefined;
+  if (b && typeof b === "object" && Array.isArray(b.dimensions)) {
+    const { dimensions, ...rest } = b;
+    result.bosche = { ...(keyed(dimensions, "dimension") as Record<string, unknown>), ...rest };
+  }
+  return result;
+}
 
 export type CustomerHealth = {
   relationship: string;

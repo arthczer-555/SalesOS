@@ -1,6 +1,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import { verifyAnalysisQuotes } from "./analysis-check";
 import { extractCallFacts, loadSpeakerContext, type CallFacts } from "./call-facts";
-import { externalSpoke, parseTurns } from "./call-facts-check";
+import { externalSpoke, parseTurns, type SpeakerContext } from "./call-facts-check";
+import { renderMeetingFacts, wrapPriorContext } from "./meeting-context";
 import { publishClientCall, updatedFieldLabels } from "./call-publish";
 import { runCardFlowAfterAnalysis } from "./card-flow";
 import { db } from "../db";
@@ -14,12 +16,13 @@ import {
   type CompanyMatchSnapshot,
 } from "../hubspot";
 import { getClaapRecording, fetchTranscriptSegments, pickTranscriptJsonUrl, extractInternalEmails, extractTitleSearchHint } from "../claap";
-import { computeTalkRatio } from "./talk-ratio";
+import { computeTalkRatio, computeTalkRatioFromText, type TalkRatio } from "./talk-ratio";
 import {
   SALES_COACH_SYSTEM_PROMPT,
   salesCoachTool,
   CLIENT_SALES_COACH_SYSTEM_PROMPT,
   clientSalesCoachTool,
+  analysisFromToolInput,
   computeGlobalScore,
   isClientAnalysisShapeValid,
   isProspectAnalysisShapeValid,
@@ -52,7 +55,13 @@ import { getModelPreference } from "@/lib/models/get-model-preference";
 import { anthropicClient } from "@/lib/anthropic-client";
 import { withForcedTool } from "@/lib/models/compat";
 
-const DEFAULT_ANALYZE_MODEL = "claude-haiku-4-5-20251001";
+// Sonnet depuis le 04/12/2026 : relecture de 9 analyses Haiku 4.5 contre leur
+// transcript, 3 erreurs graves et 6 mineures (faits inventés, mauvaise
+// attribution, faiblesses fausses). Surchargeable par model_preferences.sales_coach.
+const DEFAULT_ANALYZE_MODEL = "claude-sonnet-5-5";
+// Sortie prospect volumineuse (6 axes + 6 MEDDIC + BOSCHE + listes) : 8000
+// tokens la coupaient avant les dernières listes (faiblesses, risques, moments).
+const COACHING_MAX_TOKENS = 16_000;
 const MAX_TRANSCRIPT_CHARS_FOR_CLAUDE = 150_000;
 // En dessous de ce seuil, le transcript est trop court pour produire une analyse
 // utile (ex. un meeting de 2 répliques). On passe l'analyse en "skipped" plutôt
@@ -83,15 +92,38 @@ function renderPriorAnalyses(rows: PriorAnalysisRow[]): string {
   return lines.join("\n");
 }
 
+/** Noms des Coachello présents (table users), pour le bloc "Faits du meeting". Ne lève jamais. */
+async function loadInternalNames(emails: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!emails.length) return out;
+  const { data } = await db.from("users").select("name, email").in("email", emails);
+  for (const u of (data ?? []) as { name: string | null; email: string | null }[]) {
+    if (u.email && u.name?.trim()) out.set(u.email.toLowerCase(), u.name.trim());
+  }
+  return out;
+}
+
+/** Citations et moments clés vérifiés contre la transcription (lib/sales-coach/analysis-check.ts). */
+export function checkQuotes<T extends AnySalesCoachAnalysis>(id: string, analysis: T, transcript: string): T {
+  const { analysis: checked, stats } = verifyAnalysisQuotes(analysis, transcript);
+  if (stats) {
+    console.log(
+      `[sales-coach/analyze/${id}] quotes: evidence ${stats.evidence_checked - stats.evidence_cleared}/${stats.evidence_checked} exact, key moments ${stats.moments_checked - stats.moments_removed}/${stats.moments_checked} kept`,
+    );
+  }
+  return checked;
+}
+
 /**
- * Appel coaching (prospect ou client) avec deux garde-fous, retentés ensemble
+ * Appel coaching (prospect ou client) avec trois garde-fous, retentés ensemble
  * jusqu'à MAX_LANG_ATTEMPTS fois avant de passer l'analyse en erreur :
- *  - forme : Haiku 4.5 renvoie parfois axes/meddic/bosche en string JSON
- *    éclatée caractère par caractère (objet à clés numériques), irrécupérable ;
+ *  - sortie coupée (stop_reason max_tokens) : les dernières listes manquent ;
+ *  - forme : axes/meddic/bosche nommés (Haiku 4.5 les renvoyait parfois en
+ *    string éclatée caractère par caractère) et listes de synthèse remplies ;
  *  - langue : toute la prose doit être dans `outputLang` (voir language.ts).
  * Le streaming garde la connexion TCP active pendant la génération.
  */
-async function generateCoachingAnalysis<T extends AnySalesCoachAnalysis>(args: {
+export async function generateCoachingAnalysis<T extends AnySalesCoachAnalysis>(args: {
   id: string;
   userId: string | null;
   model: string;
@@ -105,19 +137,29 @@ async function generateCoachingAnalysis<T extends AnySalesCoachAnalysis>(args: {
 }): Promise<T> {
   const client = anthropicClient({ timeout: 600_000 });
   let retryReminder = "";
-  let lastFailure: "shape" | "lang" = "shape";
+  let lastFailure: "shape" | "lang" | "truncated" = "shape";
   for (let attempt = 1; attempt <= MAX_LANG_ATTEMPTS; attempt++) {
     const msg = await client.messages.stream(withForcedTool({
       model: args.model,
-      max_tokens: 8000,
+      max_tokens: COACHING_MAX_TOKENS,
       system: args.system,
       messages: [{ role: "user", content: args.prompt + retryReminder }],
       tools: [args.tool],
     }, args.tool.name)).finalMessage();
     logUsage(args.userId, args.model, msg.usage.input_tokens, msg.usage.output_tokens, args.usageTag);
+    if (msg.stop_reason === "max_tokens") {
+      lastFailure = "truncated";
+      console.warn(`[sales-coach/analyze/${args.id}] ${args.label} output truncated by ${args.model} (attempt ${attempt}/${MAX_LANG_ATTEMPTS}), retrying`);
+      continue;
+    }
     const tb = msg.content.find((b) => b.type === "tool_use");
-    if (!tb || !("input" in tb)) throw new Error(`No tool_use block in ${args.label} coaching response`);
-    const repaired = repairAnalysis(tb.input as T);
+    // tool_choice auto (Sonnet 5.5) : l'appel d'outil n'est pas garanti, on relance.
+    if (!tb || !("input" in tb)) {
+      lastFailure = "shape";
+      console.warn(`[sales-coach/analyze/${args.id}] no ${args.label} tool call from ${args.model} (attempt ${attempt}/${MAX_LANG_ATTEMPTS}), retrying`);
+      continue;
+    }
+    const repaired = repairAnalysis(analysisFromToolInput(tb.input) as T);
     if (!args.isShapeValid(repaired)) {
       lastFailure = "shape";
       console.warn(
@@ -136,7 +178,9 @@ async function generateCoachingAnalysis<T extends AnySalesCoachAnalysis>(args: {
   throw new Error(
     lastFailure === "lang"
       ? `Sales coach analysis kept coming back in the wrong language (expected ${outputLangName(args.outputLang)}) after ${MAX_LANG_ATTEMPTS} attempts. Re-run the analysis.`
-      : `Sales coach ${args.label} output malformed after ${MAX_LANG_ATTEMPTS} attempts (axes stringified by ${args.model}). Re-run the analysis.`,
+      : lastFailure === "truncated"
+        ? `Sales coach ${args.label} output kept getting cut off by ${args.model} after ${MAX_LANG_ATTEMPTS} attempts. Re-run the analysis.`
+        : `Sales coach ${args.label} output incomplete or malformed after ${MAX_LANG_ATTEMPTS} attempts (missing axes or empty strengths, weaknesses, priorities or key moments from ${args.model}). Re-run the analysis.`,
   );
 }
 
@@ -146,7 +190,14 @@ export type RunAnalysisResult =
   | { ok: true; scoreGlobal: number | null }
   | { ok: false; status: number; error: string };
 
-export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): Promise<RunAnalysisResult> {
+/**
+ * `silent` (04/12/2026) : analyse d'un vieux meeting rattaché tard (balayage
+ * quotidien, corrections) ou relancée pour qualité. Ni debrief ni récap Slack,
+ * et pas de parcours de la carte (ni passage en Scoping, ni demande de
+ * confirmation ✅, ni score écrit : le rescoring régulier s'en charge). La note
+ * d'un call client suit son réglage habituel.
+ */
+export async function runSalesCoachAnalysis(id: string, transcriptUrl: string, opts: { silent?: boolean } = {}): Promise<RunAnalysisResult> {
   const { data: row, error: rowErr } = await db
     .from("sales_coach_analyses")
     .select(
@@ -234,7 +285,8 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
       dealId = null;
     }
     let companySnapshot = (row.company_snapshot as CompanyMatchSnapshot | null) ?? null;
-    let talkRatio: ReturnType<typeof computeTalkRatio> | null = null;
+    let talkRatio: TalkRatio | null = null;
+    let internalEmailsNow = (row.internal_emails as string[] | null) ?? null;
 
     if (row.claap_recording_id && process.env.CLAAP_API_TOKEN) {
       try {
@@ -247,6 +299,7 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
         if (row.recorder_email) {
           const internalEmails = extractInternalEmails(participants, row.recorder_email);
           if (internalEmails.length > 0) {
+            internalEmailsNow = internalEmails;
             await db
               .from("sales_coach_analyses")
               .update({ internal_emails: internalEmails })
@@ -366,10 +419,34 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
       }
     }
 
-    const audience: Audience = resolveAudience(snapshot);
+    const audience: Audience = resolveAudience(snapshot, companySnapshot?.lifecyclestage ?? null);
     console.log(
       `[sales-coach/analyze/${id}] audience=${audience} (dealId=${dealId ?? "none"}, closed_won=${snapshot?.is_closed_won === true}, pipeline="${snapshot?.pipeline_label ?? "?"}", stage="${snapshot?.stage_label ?? "?"}")`,
     );
+
+    // Qui parle, temps de parole mesuré, date du meeting : bloc "Faits du
+    // meeting" des prompts coaching et récap (lib/sales-coach/meeting-context.ts).
+    const speakerInput = {
+      recorderEmail: row.recorder_email as string | null,
+      internalEmails: internalEmailsNow,
+      participants: row.participants as { name?: string | null; email?: string | null }[] | null,
+    };
+    let speakerCtx: SpeakerContext | null = null;
+    try {
+      speakerCtx = await loadSpeakerContext(speakerInput);
+    } catch (e) {
+      console.warn(`[sales-coach/analyze/${id}] speakers not identified:`, e instanceof Error ? e.message : e);
+    }
+    if (speakerCtx) talkRatio = computeTalkRatioFromText(transcriptForClaude, speakerCtx) ?? talkRatio;
+    const meetingFacts = renderMeetingFacts({
+      meetingStartedAt: row.meeting_started_at,
+      ctx: speakerCtx ?? { internalNames: [], internalEmails: [], externals: [] },
+      participants: speakerInput.participants,
+      recorderEmail: row.recorder_email,
+      dealCompanyDomain: snapshot?.company?.domain ?? companySnapshot?.domain ?? null,
+      talk: speakerCtx ? talkRatio : null,
+      internalNamesByEmail: await loadInternalNames(speakerCtx?.internalEmails ?? []),
+    });
 
     let dealScoreSummary: { total: number | null; reasoning: string | null; next_action: string | null } | null = null;
     // Score avant ce call : sert au delta du récap, seulement s'il est déjà BANT
@@ -414,12 +491,10 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
       const coachingPrompt = [
         `## Meeting à analyser`,
         `- Titre : ${row.meeting_title ?? "?"}`,
-        `- Date : ${row.meeting_started_at ?? "?"}`,
         ``,
-        renderDealContextForPrompt(snapshot),
-        scoreBlock,
+        meetingFacts,
         ``,
-        renderPriorAnalyses(priorAnalyses),
+        wrapPriorContext([renderDealContextForPrompt(snapshot), scoreBlock.trim(), renderPriorAnalyses(priorAnalyses)].filter(Boolean).join("\n\n")),
         ``,
         `## Transcription`,
         transcriptForClaude,
@@ -454,10 +529,11 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
         userId: row.user_id,
         model: recapModel,
         outputLang,
+        meetingFacts,
       });
 
       const [coachingResult, recapResult] = await Promise.all([coachingP, recapP]);
-      analysis = coachingResult;
+      analysis = checkQuotes(id, coachingResult, transcriptForClaude);
       scoreGlobal = computeGlobalScore(analysis);
       recap = recapResult.recap;
     } else {
@@ -468,9 +544,10 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
       const clientPrompt = [
         `## Meeting client à analyser`,
         `- Titre : ${row.meeting_title ?? "?"}`,
-        `- Date : ${row.meeting_started_at ?? "?"}`,
         ``,
-        renderDealContextForPrompt(snapshot),
+        meetingFacts,
+        ``,
+        wrapPriorContext(renderDealContextForPrompt(snapshot)),
         ``,
         `## Transcription`,
         transcriptForClaude,
@@ -502,10 +579,11 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
         userId: row.user_id,
         model: recapModel,
         outputLang,
+        meetingFacts,
       });
 
       const [coachingResult, recapResult] = await Promise.all([coachingP, recapP]);
-      analysis = coachingResult;
+      analysis = checkQuotes(id, coachingResult, transcriptForClaude);
       scoreGlobal = computeGlobalScore(analysis);
       recap = recapResult.recap;
     }
@@ -537,7 +615,7 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
     // Présence prouvée par la voix : un externe nommé a parlé dans le call. Écrit
     // avant le parcours de la carte, qui s'en sert pour dire si elle est sûre.
     try {
-      const speakers = await loadSpeakerContext({ recorderEmail: row.recorder_email, internalEmails: row.internal_emails as string[] | null, participants: row.participants as { name?: string | null; email?: string | null }[] | null });
+      const speakers = speakerCtx ?? (await loadSpeakerContext(speakerInput));
       const spoke = externalSpoke(parseTurns(transcriptForClaude), speakers);
       await db.from("sales_coach_analyses").update({ presence_verdict: spoke ? "external" : "unsure" }).eq("id", id);
     } catch (e) {
@@ -549,7 +627,8 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
     // manuel ou le cron. Le rescore lancé plus haut ne sert qu'au récap et ne
     // voyait pas encore ce meeting (filtre status = done).
     let recapScore: RecapDealScore | null = null;
-    if (dealId && audience === "prospect") {
+    if (opts.silent) console.log(`[sales-coach/analyze/${id}] silent run: no card flow, no Slack`);
+    if (dealId && audience === "prospect" && !opts.silent) {
       let fresh: Awaited<ReturnType<typeof scoreOneDeal>> | null = null;
       try {
         const scoreModel = await getModelPreference("deals_score", DEFAULT_SCORE_MODEL);
@@ -609,7 +688,7 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
     // owner + participants) est géré dans sendSalesCoachSlack lui-même. On
     // n'envoie pas tant qu'aucun deal n'est attaché (rare côté client mais
     // possible côté prospect avant résolution manuelle).
-    if (analysis && dealId) {
+    if (analysis && dealId && !opts.silent) {
       const slackRes = await sendSalesCoachSlack(db, id).catch((e) => ({
         ok: false,
         error: e instanceof Error ? e.message : String(e),
@@ -630,7 +709,7 @@ export async function runSalesCoachAnalysis(id: string, transcriptUrl: string): 
 
     // Meeting recap Slack — fires for both audiences. Routing/safety handled
     // inside (defaults to test mode via SLACK_MODE).
-    if (recap) {
+    if (recap && !opts.silent) {
       const recapSlackRes = await sendMeetingRecapSlack(db, id, { dealScore: recapScore, hubspotUpdated }).catch((e) => ({
         ok: false,
         error: e instanceof Error ? e.message : String(e),
