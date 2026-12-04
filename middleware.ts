@@ -11,6 +11,7 @@ const isPublicRoute = createRouteMatcher([
   "/api/sales-coach/analyze(.*)", // Fire-and-forget internal trigger — authenticated via x-internal-secret in handler
   "/api/sales-coach/recover-stuck(.*)", // Cron / UI — accepts Bearer CRON_SECRET OR Clerk session (admin)
   "/api/team-pot/sync(.*)", // Cron / UI — accepts Bearer CRON_SECRET OR Clerk session (admin)
+  "/api/usage/monthly-report(.*)", // Cron / UI — accepts Bearer CRON_SECRET OR Clerk session (admin)
 ]);
 
 const handleRequest = clerkMiddleware(async (auth, request) => {

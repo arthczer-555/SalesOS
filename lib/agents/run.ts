@@ -163,7 +163,10 @@ export async function runAgentJob(runId: string): Promise<{ ok: boolean; error?:
     }
 
     const costEquivalentInput = Math.round(result.inputTokens + result.cacheWriteTokens * 1.25 + result.cacheReadTokens * 0.1);
-    logUsage(runAs, model, costEquivalentInput, result.outputTokens, "agents");
+    logUsage(runAs, model, result.inputTokens, result.outputTokens, "agents", {
+      read: result.cacheReadTokens,
+      write: result.cacheWriteTokens,
+    });
     const cost = estimateCost(model, {
       input: result.inputTokens,
       cacheWrite: result.cacheWriteTokens,

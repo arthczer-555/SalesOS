@@ -194,7 +194,10 @@ export interface DealScoringRequest {
 export async function scoreOneDeal(dealId: string, userId: string | null, claudeModel = DEFAULT_SCORE_MODEL, enableCache = false): Promise<ScoreOneDealResult> {
   const req = await buildDealScoringRequest(dealId, claudeModel, enableCache);
   const message = await anthropicClient().messages.create(req.params);
-  logUsage(userId, claudeModel, message.usage.input_tokens, message.usage.output_tokens, "deals_score");
+  logUsage(userId, claudeModel, message.usage.input_tokens, message.usage.output_tokens, "deals_score", {
+    read: message.usage.cache_read_input_tokens,
+    write: message.usage.cache_creation_input_tokens,
+  });
   return parseDealScoringMessage(message, req.reliability);
 }
 

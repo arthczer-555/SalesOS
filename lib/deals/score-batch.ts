@@ -302,7 +302,10 @@ export async function processScoringBatch(): Promise<ProcessResult> {
       }
       const message = r.result.message;
       // Tarif Batch (-50 %) : feature à part pour que /admin/logs compte juste.
-      logUsage(null, state.model, message.usage.input_tokens, message.usage.output_tokens, "deals_score_batch");
+      logUsage(null, state.model, message.usage.input_tokens, message.usage.output_tokens, "deals_score_batch", {
+        read: message.usage.cache_read_input_tokens,
+        write: message.usage.cache_creation_input_tokens,
+      });
       const result = parseDealScoringMessage(message, reliabilityOf.get(dealId) ?? 0);
       const sync = await persistAndSyncDealScore(dealId, result, { trigger: "batch", actor: "score_batch" });
       scored++;

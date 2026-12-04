@@ -64,6 +64,8 @@ Le cerveau (socle + packs sales + guide Notion) vit dans le repo GitHub privé `
 
 **Deals perdus récents (2026-12-03)** : `get_closed_lost_deals` ([lib/chat/tools/closed-lost.ts](lib/chat/tools/closed-lost.ts), source agents "HubSpot", repris par le serveur MCP) : mêmes champs que l'alerte #15-closed-lost, sur 30 jours par défaut. Accès : ses deals par défaut, un admin peut viser un owner ou l'équipe.
 
+**Coût de l'IA (2026-12-04)** : `get_ai_usage` ([lib/chat/tools/ai-usage.ts](lib/chat/tools/ai-usage.ts), source agents "AI usage costs", repris par le serveur MCP) : coût estimé des appels Claude d'un mois (`month` = YYYY-MM, UTC) ou des N derniers jours, par feature produit, par appel dans chaque feature et par personne. Mêmes chiffres que `/admin/logs` et le bilan Slack mensuel ([lib/usage/report.ts](lib/usage/report.ts)). Dit ce qu'il ne couvre pas (facture Anthropic réelle, appels hors CoachelloHQ). Accès : un admin voit tout le monde, crons compris ; un non-admin seulement ses appels.
+
 **Meetings d'un compte** (2026-11-30) : `get_account_meetings` ([lib/chat/tools/account-meetings.ts](lib/chat/tools/account-meetings.ts), sources agents "HubSpot" et "Claap", dans le MCP par défaut) renvoie la vue "Meetings on this account" de la fiche deal ([lib/deals/account-meetings.ts](lib/deals/account-meetings.ts)) : par `deal_id`, `company_id` ou `company_name`, tous les meetings Claap analysés du compte (toutes ses cartes) avec type, note de coaching /10, score du deal avant → après, delta, bande, appliqué ou en attente de confirmation, carte et mode de rattachement, résumé ; pour un meeting sans carte, ce qui est parti sur Slack et pourquoi. Dit ce qu'il ne couvre pas (meetings sans Claap, changement de score enregistré depuis le 30/11 seulement). Accès : celui de la page Deals et du Sales Coach (toute l'équipe), comme `get_deal_qualification`.
 
 **Pot d'équipe (2026-10-30)** : `get_team_pot` ([lib/chat/tools/team-pot.ts](lib/chat/tools/team-pot.ts), source agents "Revenue sheet") lit le dernier snapshot du pot (`/pot`) : montant, paliers atteints et la facture qui a franchi chacun, factures depuis le 30/10 avec leur bonus AI, prochain palier, rythme pour 2,7M / 3M, jours restants. Mêmes chiffres que la page et que #office-life. Donnée d'équipe, visible par tout utilisateur connecté (pas de filtre par rep). Ne remplace pas le facturé courant (`get_revenue_kpis`, `get_invoices`) : seules les factures datées à partir du 30/10 y comptent.
@@ -522,7 +524,10 @@ Un seul écran, **trois couches qui se cumulent** selon le profil (un Head of Sa
   - Dans AE Sales Activity, les personnes qui n'ont QUE le rôle CSM sont **séparées des AE** (sélecteur distinct, exclues de l'agrégat « Tous ») : elles ne prospectent pas, leurs zéros d'appels tireraient les moyennes vers le bas, et leur Renew ferait doublon avec celui de l'AM.
 - **Modèles IA** : modèle Claude par fonctionnalité, appliqué à tous (clé `model_preferences` dans `guide_defaults`). Features pilotables : chat, briefing, prospection, mass_prospection, deals_score, deals_analyze, deals_email, sales_coach, meeting_recap, clients, marketing, rag_insights, rag_gaps, agents.
 - **Guides IA** : guides par défaut (bot, prospection, briefing) + reset.
-- **Logs & Usage** (`/admin/logs`) : consommation par user / par feature, catalogue des modèles utilisés.
+- **Logs & Usage** (`/admin/logs`, refait le 2026-12-04) : coût estimé des appels Claude par **feature produit** (CoachelloAI, Agents, Clients, Sales Coach, Deals, New meetings #1y, Inbound leads #1a, Prospecting, Signals, Marketing, Watch List, Org chart, Briefing, RAG Insights), dépliable en **appels** (une feature en fait souvent plusieurs : le Sales Coach choisit le deal, filtre les meetings internes, analyse, récapitule, écrit les faits du call) avec **qui** les a déclenchés ; puis par user, user × feature, derniers appels, catalogue des modèles. Périodes : today, 7 j, 30 j, 3 mois, tout, mois en cours, mois dernier, ou `?range=YYYY-MM`. Boutons "Preview" / "Send now" du bilan Slack mensuel.
+  - **Bilan Slack mensuel** : le 1er de chaque mois à 7h UTC, DM à Arthur avec le coût du mois précédent (mois UTC) : total et écart avec le mois d'avant, coût par feature avec chaque appel et les 3 plus gros déclencheurs, puis coût par personne. Si `usage_logs` est illisible, un message d'erreur part au lieu d'un bilan à 0 $. Code : [lib/usage/monthly-slack.ts](lib/usage/monthly-slack.ts).
+  - **Une seule source de chiffres** : [lib/usage/report.ts](lib/usage/report.ts) lit **toutes** les lignes de la période (pagination par 1000 : l'ancienne page ne chargeait que les 1000 derniers appels, environ 10 jours, d'où des features absentes) et agrège ; [lib/usage/catalog.ts](lib/usage/catalog.ts) range chaque clé `feature` dans sa feature produit avec libellé et description (clé inconnue : groupe de son préfixe, sinon "Other", jamais perdue) ; [lib/usage/pricing.ts](lib/usage/pricing.ts) porte les tarifs. Page admin, accueil admin (coût par user), bilan Slack et `get_ai_usage` passent tous par là.
+  - **Conventions de coût** : prix publics Anthropic par modèle, écriture cache x1,25, lecture cache au prix du modèle (x0,1 sur Haiku 4.5, x0,05 sur Sonnet 5.5), Batch API -50 % (feature suffixée `_batch`), modèle inconnu compté au tarif Sonnet 4.6 et signalé. C'est une **estimation depuis nos logs**, pas la facture : un appel fait hors CoachelloHQ (Claude Code, `claude -p` sur l'abonnement, autre app sur la même clé) n'y est pas. Les tokens de cache sont loggés à part depuis le 2026-12-04 (migration `usage_logs_cache_tokens.sql`) ; avant, le chat, les agents et le prospecting les repliaient dans `input_tokens` (lecture x0,1, légère surestimation sur Sonnet 5.5) et le scoring des deals les ignorait.
 - **Idea box** (`/admin/ideas`) : toutes les idées déposées depuis le dashboard, la plus récente en premier — auteur, texte intégral, date, et une corbeille par ligne. Le texte n'est jamais tronqué (sinon il faudrait ouvrir la base pour le lire) et il n'y a **pas de statut ni de vote** : une colonne de workflow qu'on n'entretient pas ment plus qu'elle n'informe. Le dépôt notifiant déjà par DM Slack, cette page sert la relecture à froid, pas la veille. Code : [lib/ideas/](lib/ideas/).
 - **AE Sales Activity** (`/admin/ae-activity`) : vue manager de l'activité commerciale par AE. Reps **dynamiques** (tous les `users.is_sales = true` avec un `hubspot_owner_id`). Sélecteurs rep + granularité (semaine / mois / trimestre / semestre / **année**). Par rep : prospection (appels, **cold call vs appel sur un deal**, emails, dispositions), meetings (bookés, tenus Claap, inbound), funnel, deals, win rate avec deltas période sur période, **note Claap moyenne du mois** (`sales_coach_analyses.score_global`) et **revenu facturé vs objectifs par trimestre** pour les trois flux **New (AE) / Renew (AM) / Renew (CSM)**, avec le détail **target vs facturé par compte** (« by account → », même vue que sur `/dashboard`) (source : Google Sheet « Dashboard revenue 2026 », pas HubSpot, car le montant des deals HubSpot est peu fiable), et zone **Pilotage global** (deals gagnés de l'année, win rate, raisons de closed-lost) volontairement hors des filtres de rep et de période. Cache Supabase (`ae_activity_snapshots`), refresh **quotidien** (cron 6h UTC) + refresh ciblé à l'ouverture d'un dashboard périmé + gros bouton manuel avec date du dernier refresh. Détail : [__documentation/ae-activity-dashboard-plan.md](__documentation/ae-activity-dashboard-plan.md). Code : [lib/ae-activity/](lib/ae-activity/), contrôle des chiffres : `npx tsx scripts/check-ae-activity.ts` et `npx tsx scripts/check-revenue-sheet.ts`.
 
@@ -812,6 +817,7 @@ lib/
   claap.ts                # Claap API
   wordpress.ts            # WP REST + ACF Post Builder
   wordpress-seo.ts        # Score SEO technique articles /20
+  usage/                  # Coût de l'IA : tarifs, catalogue des features, agrégation, bilan Slack mensuel
   slack-leads.ts          # Sync Slack → leads (#1a-new-incoming-leads)
   slack-mrkdwn.tsx        # Slack mrkdwn → React (emojis, formatting)
 
@@ -1090,6 +1096,7 @@ Toutes scopées sur l'utilisateur (campagnes strictement perso). Erreurs `{ erro
 | `/api/admin/reset-guides` | POST | Réinitialise les guides par défaut. |
 
 ### Webhooks (entrants)
+| `/api/usage/monthly-report` | POST | Bilan mensuel de la consommation Claude en DM Slack à Arthur (cron `Bearer CRON_SECRET` ou admin). Body `{ month?: "YYYY-MM" (défaut : mois précédent, UTC), dryRun?: true (renvoie le texte sans l'envoyer) }`. |
 
 Voir section 11 pour les détails.
 
@@ -1102,7 +1109,8 @@ Voir section 11 pour les détails.
 - **[db.ts](lib/db.ts)** — Client Supabase (lazy, service role).
 - **[crypto.ts](lib/crypto.ts)** — AES-256-GCM. Pour clés API Claude et refresh tokens OAuth.
 - **[admin.ts](lib/admin.ts)** — Vérification des droits admin.
-- **[log-usage.ts](lib/log-usage.ts)** — `logUsage()` fire-and-forget → table `usage_logs`.
+- **[log-usage.ts](lib/log-usage.ts)** — `logUsage()` fire-and-forget → table `usage_logs`. 6e argument optionnel `{ read, write }` pour les tokens de cache (appels avec `cache_control` : chat, agents, scoring des deals, prospecting). Sans la migration `usage_logs_cache_tokens.sql`, le cache est replié dans `input_tokens` (aucune ligne perdue).
+- **[usage/](lib/usage/)** — coût de l'IA : `pricing.ts` (tarifs par modèle, cache, Batch), `catalog.ts` (clé `feature` -> feature produit, libellé, description : **ajouter chaque nouvelle clé de `logUsage` ici**), `report.ts` (lecture paginée de `usage_logs` + agrégation feature -> appel -> personne), `monthly-slack.ts` (bilan mensuel en DM à Arthur).
 - **[credit-error.ts](lib/credit-error.ts)** — Détection "crédit épuisé" chez un fournisseur payant + message unique côté UI : **"Insufficient credit. See with Gaspard."** (`isCreditText`, `friendlyErrorMessage`, `InsufficientCreditError`). Isomorphe (le front l'importe). Ne matche jamais un rate limit (429), qui se réessaie au lieu de se recharger.
 - **[credit-alert.ts](lib/credit-alert.ts)** — Alerte Slack : DM à `CREDIT_ALERT_RECIPIENTS` (défaut `gaspard@coachello.io`) **+ Arthur**, **1 fois par fournisseur et par jour**. La garde vit dans la table `credit_alert_log` (migration [credit_alert_log.sql](supabase/migrations/credit_alert_log.sql)) et non en mémoire : chaque invocation serverless et chaque script local est un process neuf, un throttle local laissait donc passer un DM par run. Base injoignable = alerte envoyée quand même (un signal perdu coûte plus qu'un doublon). `guardCredit()` / `asCreditError()` / `reportInsufficientCredit()` (option `force` pour les tests manuels).
 - **[anthropic-client.ts](lib/anthropic-client.ts)** — `anthropicClient()` remplace `new Anthropic()` **partout** (~90 appels) : même client, plus un `fetch` qui repère la réponse crédit d'Anthropic (un 400 "Your credit balance is too low"), alerte Slack et la remplace par un 402 dont le message est déjà celui montré au user. Points branchés en plus : [anthropic-retry.ts](lib/anthropic-retry.ts), [chat/loop.ts](lib/chat/loop.ts) (chat), [apollo/client.ts](lib/apollo/client.ts), [heygen/client.ts](lib/heygen/client.ts), [brightdata/](lib/brightdata/), [tavily.ts](lib/tavily.ts).
@@ -1240,7 +1248,9 @@ CREATE TABLE usage_logs (
   model TEXT NOT NULL,
   input_tokens INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
-  feature TEXT,
+  feature TEXT,                 -- clé décrite dans lib/usage/catalog.ts
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,   -- migration usage_logs_cache_tokens.sql (2026-12-04)
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -1264,6 +1274,7 @@ CREATE TABLE messages (
 CREATE TABLE guide_defaults (
   key TEXT PRIMARY KEY,         -- 'bot' | 'prospection' | 'briefing' | 'sales-coach' | 'model_preferences' | 'target_companies' | ...
   content TEXT NOT NULL
+-- user_id nullable depuis usage_logs_allow_null_user.sql (appels système : crons, webhooks)
 );
 
 -- Boîte à idées du dashboard, lue dans /admin/ideas.
@@ -1662,6 +1673,7 @@ Message Slack **privé** à chaque AE deux fois par mois, refondu le 2026-12-03 
 - **Périmètre** : cartes ouvertes de Prospection et Sales, hors To nurture, TEST et DEMO.
 - **Contenu** : résumé (cartes par colonne HubSpot, montant Sales, niveaux de score montés ou descendus depuis le scoring précédent, critère BANT qui manque le plus, cartes sans score), puis 3 rubriques de 3 deals au plus, un deal une seule fois :
   - *In Sales, but not solid yet* : pipeline Sales, score sous 60, critères sans aucune information du prospect ;
+| `usage-report-scheduled.mts` | `0 7 1 * *` (le 1er du mois, 7h UTC) | `POST /api/usage/monthly-report` | `Bearer CRON_SECRET` | **Bilan mensuel du coût de l'IA** ([lib/usage/monthly-slack.ts](lib/usage/monthly-slack.ts)) : DM Slack à Arthur avec le coût du mois précédent par feature, par appel et par personne. Aucun appel LLM. |
   - *Close to the next column* : Prospection, 10 points ou moins de la colonne suivante (hors RFP et Forced move, que le workflow ne déplace pas) ;
   - *No contact for 30+ days* : dernier contact HubSpot de 30 jours ou plus et aucune activité planifiée (avant la tâche HubSpot de Gaëlle à 60 jours). Prioritaire sur les deux autres.
 - ⚠ **Conventions** : tri par score, pas par montant (beaucoup de montants sont les 20 000 € par défaut) ; "rien de planifié" seul n'est pas une rubrique (plusieurs AE ne saisissent aucune activité) ; un score d'avant le BANT compte comme "not scored" ; R1 scheduled est compté mais jamais listé ; les niveaux viennent de `deal_score_history` (premier lot : 01/12/2026), donc la ligne "Since ..." apparaît à partir du 16/12.
@@ -1906,7 +1918,10 @@ Un nouvel outil ajouté à un module existant de [lib/chat/tools/](lib/chat/tool
 1. Ajouter la feature dans `FEATURES` de [app/admin/_components/model-preferences-admin.tsx](app/admin/_components/model-preferences-admin.tsx) (clé + label + `defaultModel`)
 2. Côté code, résoudre le modèle via [lib/models/get-model-preference.ts](lib/models/get-model-preference.ts) : `await getModelPreference("<clé>", <défaut hardcodé>)` à la place du modèle en dur, et passer la valeur au `messages.create` ET au `logUsage`
 3. (optionnel) Mapper la/les clé(s) de log feature → clé pref dans `FEATURE_TO_PREF` de [app/admin/logs/_components/usage-tabs.tsx](app/admin/logs/_components/usage-tabs.tsx) pour le catalogue
-4. (optionnel) Ajouter le modèle dans `PRICING` de [app/admin/page.tsx](app/admin/page.tsx) et [app/admin/logs/page.tsx](app/admin/logs/page.tsx) si c'est un nouveau modèle
+4. Nouveau modèle : l'ajouter dans `MODEL_PRICES` de [lib/usage/pricing.ts](lib/usage/pricing.ts) (sinon compté au tarif Sonnet 4.6 et signalé dans l'admin et le bilan Slack)
+
+### Ajouter un appel Claude
+`logUsage(userId, model, usage.input_tokens, usage.output_tokens, "<clé>")` juste après l'appel (6e argument `{ read: usage.cache_read_input_tokens, write: usage.cache_creation_input_tokens }` si l'appel pose un `cache_control`), puis déclarer `<clé>` dans [lib/usage/catalog.ts](lib/usage/catalog.ts) (feature produit, libellé, description en anglais). Sans ça, l'appel apparaît quand même dans `/admin/logs` et le bilan mensuel, mais sous sa clé brute.
 
 ### Ajouter un brief Watch List
 1. Définir le `kind` et le type `BriefContent` dans [lib/watchlist/briefs.ts](lib/watchlist/briefs.ts) (mettre à jour le CHECK constraint de la migration `watchlist_company_briefs.sql`)

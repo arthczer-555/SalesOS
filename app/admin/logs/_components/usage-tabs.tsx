@@ -1,150 +1,75 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { Fragment, useMemo, useState } from "react";
+import Link from "next/link";
+import { catalogEntries } from "@/lib/usage/catalog";
+import type { FeatureUser, UsageReport } from "@/lib/usage/report";
 
-type UserStat = {
-  id: string; name: string; calls: number;
-  inputTokens: number; outputTokens: number; costUsd: number;
-  lastSeen: string; features: string[];
+export type RecentLog = {
+  id: string;
+  userId: string;
+  userName: string;
+  featureKey: string;
+  featureLabel: string;
+  group: string;
+  model: string;
+  /** Input total, cache compris. */
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  createdAt: string;
 };
-type FeatureStat = {
-  feature: string; label: string; calls: number;
-  inputTokens: number; outputTokens: number; costUsd: number;
-};
-type RawLog = {
-  id: string; user_id: string; userName: string; model: string;
-  feature: string | null; featureLabel: string;
-  input_tokens: number; output_tokens: number; costUsd: number; created_at: string;
-};
-
-// days: 0 = tout, -1 = journée en cours (depuis minuit local), n > 0 = fenêtre glissante de n jours
-const DATE_RANGES = [
-  { label: "Today", days: -1 },
-  { label: "7d",    days: 7 },
-  { label: "30d",   days: 30 },
-  { label: "3 months", days: 90 },
-  { label: "All",  days: 0 },
-];
 
 function fmtCost(usd: number) {
+  if (usd === 0) return "$0";
   if (usd < 0.001) return "< $0.001";
-  return `$${usd.toFixed(3)}`;
+  if (usd < 10) return `$${usd.toFixed(3)}`;
+  return `$${usd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 function fmtTokens(n: number) {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(0)}k`;
   return String(n);
 }
-function fmtDate(iso: string) {
-  return new Date(iso).toLocaleDateString("en-GB", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
+function fmtPct(part: number, total: number) {
+  if (total <= 0) return "0%";
+  const v = (part / total) * 100;
+  return v > 0 && v < 1 ? "<1%" : `${Math.round(v)}%`;
 }
 function fmtDateShort(iso: string) {
   return new Date(iso).toLocaleDateString("en-GB", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 function initials(name: string) {
-  return name.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+  return name.split(/[\s@.()]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
 }
 function sinceLabel(iso: string) {
-  const diff = Date.now() - new Date(iso).getTime();
-  const h = diff / 3_600_000;
+  const h = (Date.now() - new Date(iso).getTime()) / 3_600_000;
   if (h < 1) return "< 1h ago";
   if (h < 24) return `${Math.round(h)}h ago`;
   const d = Math.floor(h / 24);
   if (d < 7) return `${d}d ago`;
   return new Date(iso).toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
 }
-
-function startOfTodayMs() {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+function whoLine(users: FeatureUser[], max = 3) {
+  const shown = users.slice(0, max).map((u) => `${u.name} ${fmtCost(u.costUsd)}`);
+  const rest = users.length - max;
+  return shown.join(", ") + (rest > 0 ? `, +${rest}` : "");
 }
-
-function filterByDays<T extends { created_at: string }>(items: T[], days: number): T[] {
-  if (days === 0) return items;
-  const cutoff = days === -1 ? startOfTodayMs() : Date.now() - days * 86_400_000;
-  return items.filter((i) => new Date(i.created_at).getTime() >= cutoff);
-}
-
-const FEATURE_DESCRIPTIONS: Record<string, string> = {
-  chat:                    "CoachelloAI tab - every message sent to the bot",
-  conversations:           "CoachelloAI tab - automatic conversation title generation (first message only)",
-  briefing:                "Briefing tab - pre-meeting summary (HubSpot context + calendar)",
-  prospection_search:      "Prospecting tab - AI prospect search (natural language)",
-  prospection_generate:    "Prospecting tab - prospecting email generation",
-  prospection_details:     "Prospecting tab - inferring context fields from HubSpot",
-  deals_analyze:           "Deals tab - opportunity analysis",
-  deals_loss_analyze:      "Deals tab - closed lost analysis",
-  deals_email:             "Deals tab - deal follow-up email generation",
-  deals_score:             "Deals tab - automatic deal scoring",
-  deals_score_batch:       "Deals - bi-monthly scoring batch (Batch API, half price)",
-  prospecting_research:    "Prospecting - research brief per prospect (LinkedIn, news, jobs, CRM)",
-  prospecting_write:       "Prospecting - full sequence writing per prospect",
-  prospecting_step:        "Prospecting - single step regeneration and quick email",
-  prospecting_propose:     "Prospecting - Build with AI sequence proposal",
-  prospecting_distill:     "Prospecting - persona messaging distilled from Notion",
-};
 
 const MODEL_COLORS: Record<string, { bg: string; text: string }> = {
   "haiku-4-5":   { bg: "#f0fdf4", text: "#166534" },
   "sonnet-4-6":  { bg: "#eff6ff", text: "#1d4ed8" },
   "sonnet-5-5":  { bg: "#eff6ff", text: "#1d4ed8" },
   "opus-4-6":    { bg: "#fdf4ff", text: "#7e22ce" },
+  "opus-4-8":    { bg: "#fdf4ff", text: "#7e22ce" },
 };
 
 function shortModel(model: string) {
-  return model.replace("claude-", "").replace("-20251001", "");
+  return model.replace("claude-", "").replace(/-\d{8}$/, "");
 }
 
-// Re-aggregate byUser from raw logs given a date range
-function reAggregate(rawLogs: RawLog[], days: number) {
-  const filtered = filterByDays(rawLogs, days);
-  const byUser = new Map<string, UserStat>();
-  const byFeature = new Map<string, { feature: string; label: string; calls: number; inputTokens: number; outputTokens: number; costUsd: number }>();
-  const byUserFeature: Record<string, Record<string, number>> = {};
-  const featureModels: Record<string, Set<string>> = {};
-
-  for (const log of filtered) {
-    // user
-    const cur = byUser.get(log.user_id) ?? { id: log.user_id, name: log.userName, calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, lastSeen: log.created_at, features: [] as string[] };
-    cur.calls++;
-    cur.inputTokens += log.input_tokens;
-    cur.outputTokens += log.output_tokens;
-    cur.costUsd += log.costUsd;
-    if (log.created_at > cur.lastSeen) cur.lastSeen = log.created_at;
-    if (log.feature && !cur.features.includes(log.feature)) cur.features.push(log.feature);
-    byUser.set(log.user_id, cur);
-
-    // feature
-    const fk = log.feature ?? "unknown";
-    const fc = byFeature.get(fk) ?? { feature: fk, label: log.featureLabel, calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
-    fc.calls++; fc.inputTokens += log.input_tokens; fc.outputTokens += log.output_tokens; fc.costUsd += log.costUsd;
-    byFeature.set(fk, fc);
-
-    // feature → models
-    if (!featureModels[fk]) featureModels[fk] = new Set();
-    featureModels[fk].add(shortModel(log.model));
-
-    // user × feature
-    if (!byUserFeature[log.user_id]) byUserFeature[log.user_id] = {};
-    byUserFeature[log.user_id][fk] = (byUserFeature[log.user_id][fk] ?? 0) + 1;
-  }
-
-  // Serialise Sets
-  const featureModelsArr: Record<string, string[]> = {};
-  for (const [k, v] of Object.entries(featureModels)) featureModelsArr[k] = Array.from(v);
-
-  return {
-    byUser: Array.from(byUser.values()).sort((a, b) => b.costUsd - a.costUsd),
-    byFeature: Array.from(byFeature.values()).sort((a, b) => b.costUsd - a.costUsd),
-    byUserFeature,
-    filteredLogs: filtered,
-    allFeatures: Array.from(byFeature.keys()),
-    featureModels: featureModelsArr,
-  };
-}
-
-// Maps feature log key → admin model preference key (undefined = hardcoded, not configurable)
+// Clé de log feature -> clé de préférence modèle de l'admin (absent = modèle en dur).
 const FEATURE_TO_PREF: Record<string, string> = {
   chat:                    "chat",
   conversations:           "chat",
@@ -176,9 +101,12 @@ const FEATURE_TO_PREF: Record<string, string> = {
   prospecting_step:           "prospecting_write",
   prospecting_propose:        "prospecting_write",
   prospecting_distill:        "prospecting_write",
+  agents:                     "agents",
+  agents_design:              "agents",
+  orgchart_classify:          "orgchart",
 };
 
-// Default model per admin pref key (matches model-preferences-admin.tsx)
+// Modèle par défaut par clé de préférence (aligné sur model-preferences-admin.tsx).
 const PREF_DEFAULTS: Record<string, string> = {
   chat:           "claude-haiku-4-5-20251001",
   briefing:       "claude-haiku-4-5-20251001",
@@ -195,38 +123,51 @@ const PREF_DEFAULTS: Record<string, string> = {
   rag_gaps:       "claude-sonnet-5-5",
   prospecting_write:    "claude-sonnet-5-5",
   prospecting_research: "claude-haiku-4-5-20251001",
+  agents:         "claude-sonnet-5-5",
+  orgchart:       "claude-sonnet-5-5",
 };
 
-export function UsageTabs({
-  byUser: initialByUser,
-  byFeature: initialByFeature,
-  allFeatures: initialFeatures,
-  byUserFeature: initialUxF,
-  rawLogs,
-  featureLabels,
-  globalModelPrefs = {},
-}: {
-  byUser: UserStat[];
-  byFeature: FeatureStat[];
-  allFeatures: string[];
-  byUserFeature: Record<string, Record<string, number>>;
-  rawLogs: RawLog[];
-  featureLabels: Record<string, string>;
-  globalModelPrefs?: Record<string, string>;
-}) {
-  const [tab, setTab] = useState<"users" | "features" | "grid" | "activity" | "catalog">("users");
-  const [days, setDays] = useState(30);
-  const [filterUser, setFilterUser] = useState("");
-  const [filterFeature, setFilterFeature] = useState("");
+const TH = "text-left px-4 py-3 text-xs font-semibold";
 
-  const { byUser, byFeature, byUserFeature, filteredLogs, allFeatures, featureModels } = useMemo(
-    () => reAggregate(rawLogs, days),
-    [rawLogs, days]
-  );
+export function UsageTabs({
+  report,
+  recentLogs,
+  globalModelPrefs = {},
+  ranges,
+  activeRange,
+  pricingNote,
+}: {
+  report: UsageReport;
+  recentLogs: RecentLog[];
+  globalModelPrefs?: Record<string, string>;
+  ranges: { key: string; label: string }[];
+  activeRange: string;
+  pricingNote: string;
+}) {
+  const [tab, setTab] = useState<"features" | "users" | "grid" | "activity" | "catalog">("features");
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [filterUser, setFilterUser] = useState("");
+  const [filterGroup, setFilterGroup] = useState("");
+
+  const t = report.totals;
+  const statsByKey = useMemo(() => {
+    const m = new Map<string, { calls: number; costUsd: number; models: string[] }>();
+    for (const g of report.groups) for (const f of g.features) m.set(f.key, f);
+    return m;
+  }, [report]);
+  const groupNames = report.groups.map((g) => g.group);
+
+  const toggle = (group: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(group)) next.delete(group);
+      else next.add(group);
+      return next;
+    });
 
   const TABS = [
-    { id: "users",    label: "By user" },
     { id: "features", label: "By feature" },
+    { id: "users",    label: "By user" },
     { id: "grid",     label: "User × Feature" },
     { id: "activity", label: "Activity" },
     { id: "catalog",  label: "Features & Models" },
@@ -234,58 +175,142 @@ export function UsageTabs({
 
   return (
     <div>
-      {/* Date filter */}
-      <div className="flex items-center gap-2 mb-5">
-        {DATE_RANGES.map((r) => (
-          <button
-            key={r.label}
-            onClick={() => setDays(r.days)}
+      {/* Périodes */}
+      <div className="flex flex-wrap items-center gap-2 mb-5">
+        {ranges.map((r) => (
+          <Link
+            key={r.key}
+            href={`/admin/logs?range=${r.key}`}
             className="text-xs px-3 py-1.5 rounded-lg font-medium transition-colors"
             style={{
-              background: days === r.days ? "#f01563" : "#f5f5f5",
-              color: days === r.days ? "#fff" : "#555",
+              background: activeRange === r.key ? "#f01563" : "#f5f5f5",
+              color: activeRange === r.key ? "#fff" : "#555",
             }}
           >
             {r.label}
-          </button>
+          </Link>
         ))}
-        <span className="text-xs ml-2" style={{ color: "#aaa" }}>
-          {filteredLogs.length} calls
-        </span>
       </div>
 
-      {/* Tabs */}
+      {/* Totaux */}
+      <div className="grid gap-3 mb-6" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))" }}>
+        {[
+          { label: "Estimated cost", value: fmtCost(t.costUsd), accent: true },
+          { label: "Claude calls", value: t.calls.toLocaleString("en-GB") },
+          { label: "Tokens in", value: fmtTokens(t.inputTokens + t.cacheReadTokens + t.cacheWriteTokens), sub: t.cacheReadTokens > 0 ? `${fmtTokens(t.cacheReadTokens)} from cache` : undefined },
+          { label: "Tokens out", value: fmtTokens(t.outputTokens) },
+        ].map((c) => (
+          <div key={c.label} className="rounded-xl border px-4 py-3" style={{ borderColor: "#eee", background: "#fff" }}>
+            <p className="text-[11px] font-medium" style={{ color: "#888" }}>{c.label}</p>
+            <p className="text-xl font-bold mt-0.5" style={{ color: c.accent ? "#f01563" : "#111" }}>{c.value}</p>
+            {c.sub && <p className="text-[11px]" style={{ color: "#aaa" }}>{c.sub}</p>}
+          </div>
+        ))}
+      </div>
+
+      {report.unpricedModels.length > 0 && (
+        <p className="text-xs mb-4 px-3 py-2 rounded-lg" style={{ background: "#fffbeb", color: "#92400e" }}>
+          Model with no price in lib/usage/pricing.ts, counted at Sonnet 4.6 rates: {report.unpricedModels.join(", ")}
+        </p>
+      )}
+
+      {/* Onglets */}
       <div className="flex gap-1 mb-6 border-b" style={{ borderColor: "#eee" }}>
-        {TABS.map((t) => (
+        {TABS.map((tb) => (
           <button
-            key={t.id}
-            onClick={() => setTab(t.id)}
+            key={tb.id}
+            onClick={() => setTab(tb.id)}
             className="text-sm px-4 py-2.5 font-medium transition-colors"
             style={{
-              color: tab === t.id ? "#f01563" : "#888",
-              borderBottom: tab === t.id ? "2px solid #f01563" : "2px solid transparent",
+              color: tab === tb.id ? "#f01563" : "#888",
+              borderBottom: tab === tb.id ? "2px solid #f01563" : "2px solid transparent",
               marginBottom: -1,
             }}
           >
-            {t.label}
+            {tb.label}
           </button>
         ))}
       </div>
 
-      {/* ── TAB 1: Par utilisateur ─────────────────────────────────────────── */}
+      {/* ── Par feature (groupe produit -> appels) ─────────────────────────── */}
+      {tab === "features" && (
+        <div className="rounded-xl border overflow-hidden" style={{ borderColor: "#eee" }}>
+          <table className="w-full text-sm">
+            <thead>
+              <tr style={{ background: "#f9f9f9", borderBottom: "1px solid #eee" }}>
+                {["Feature / call", "Calls", "Tokens in", "Tokens out", "Cost", "Share", "Who"].map((h) => (
+                  <th key={h} className={TH} style={{ color: "#555" }}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {report.groups.map((g) => {
+                const isOpen = open.has(g.group);
+                return (
+                  <Fragment key={g.group}>
+                    <tr
+                      onClick={() => toggle(g.group)}
+                      className="cursor-pointer"
+                      style={{ borderBottom: "1px solid #f0f0f0", background: isOpen ? "#fff7fa" : "#fff" }}
+                    >
+                      <td className="px-4 py-3 text-xs font-semibold" style={{ color: "#111" }}>
+                        <span className="inline-block w-4" style={{ color: "#bbb" }}>{isOpen ? "▾" : "▸"}</span>
+                        {g.group}
+                        <span className="ml-2 font-normal" style={{ color: "#aaa" }}>{g.features.length} call type{g.features.length > 1 ? "s" : ""}</span>
+                      </td>
+                      <td className="px-4 py-3 text-xs font-semibold" style={{ color: "#111" }}>{g.calls.toLocaleString("en-GB")}</td>
+                      <td className="px-4 py-3 text-xs" style={{ color: "#555" }}>{fmtTokens(g.inputTokens + g.cacheReadTokens + g.cacheWriteTokens)}</td>
+                      <td className="px-4 py-3 text-xs" style={{ color: "#555" }}>{fmtTokens(g.outputTokens)}</td>
+                      <td className="px-4 py-3">
+                        <span className="text-xs font-semibold px-2 py-0.5 rounded-full" style={{ background: "#fff0f5", color: "#f01563" }}>{fmtCost(g.costUsd)}</span>
+                      </td>
+                      <td className="px-4 py-3 text-xs" style={{ color: "#555" }}>{fmtPct(g.costUsd, t.costUsd)}</td>
+                      <td className="px-4 py-3 text-[11px]" style={{ color: "#888" }}>{whoLine(g.users)}</td>
+                    </tr>
+                    {isOpen && g.features.map((f) => (
+                      <tr key={f.key} style={{ borderBottom: "1px solid #f7f7f7", background: "#fcfcfc" }}>
+                        <td className="pl-10 pr-4 py-2.5 text-xs" style={{ color: "#111" }}>
+                          <div className="font-medium">{f.label}</div>
+                          <div className="text-[11px]" style={{ color: "#aaa" }}>
+                            {f.description} · <code>{f.key}</code> · {f.models.map(shortModel).join(", ")}
+                          </div>
+                        </td>
+                        <td className="px-4 py-2.5 text-xs" style={{ color: "#111" }}>{f.calls.toLocaleString("en-GB")}</td>
+                        <td className="px-4 py-2.5 text-xs" style={{ color: "#555" }}>{fmtTokens(f.inputTokens + f.cacheReadTokens + f.cacheWriteTokens)}</td>
+                        <td className="px-4 py-2.5 text-xs" style={{ color: "#555" }}>{fmtTokens(f.outputTokens)}</td>
+                        <td className="px-4 py-2.5 text-xs font-medium" style={{ color: "#f01563" }}>
+                          {fmtCost(f.costUsd)}
+                          <div className="text-[10px] font-normal" style={{ color: "#aaa" }}>{fmtCost(f.costUsd / Math.max(f.calls, 1))} / call</div>
+                        </td>
+                        <td className="px-4 py-2.5 text-xs" style={{ color: "#888" }}>{fmtPct(f.costUsd, t.costUsd)}</td>
+                        <td className="px-4 py-2.5 text-[11px]" style={{ color: "#888" }}>{whoLine(f.users)}</td>
+                      </tr>
+                    ))}
+                  </Fragment>
+                );
+              })}
+              {report.groups.length === 0 && (
+                <tr><td colSpan={7} className="px-4 py-8 text-center text-xs" style={{ color: "#aaa" }}>No calls in this period</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* ── Par utilisateur ─────────────────────────────────────────────── */}
       {tab === "users" && (
         <div className="rounded-xl border overflow-hidden" style={{ borderColor: "#eee" }}>
           <table className="w-full text-sm">
             <thead>
               <tr style={{ background: "#f9f9f9", borderBottom: "1px solid #eee" }}>
-                {["User", "Calls", "Tokens in", "Tokens out", "Total cost", "Last activity"].map((h) => (
-                  <th key={h} className="text-left px-4 py-3 text-xs font-semibold" style={{ color: "#555" }}>{h}</th>
+                {["User", "Calls", "Tokens in", "Tokens out", "Cost", "Top calls", "Last activity"].map((h) => (
+                  <th key={h} className={TH} style={{ color: "#555" }}>{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {byUser.map((u, i) => (
-                <tr key={u.id} style={{ borderBottom: i < byUser.length - 1 ? "1px solid #f5f5f5" : undefined }}>
+              {report.users.map((u, i) => (
+                <tr key={u.id} style={{ borderBottom: i < report.users.length - 1 ? "1px solid #f5f5f5" : undefined }}>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2.5">
                       <div className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold shrink-0" style={{ background: "#f01563", color: "#fff" }}>
@@ -295,102 +320,59 @@ export function UsageTabs({
                     </div>
                   </td>
                   <td className="px-4 py-3 text-xs font-semibold" style={{ color: "#111" }}>{u.calls.toLocaleString("en-GB")}</td>
-                  <td className="px-4 py-3 text-xs" style={{ color: "#555" }}>{fmtTokens(u.inputTokens)}</td>
+                  <td className="px-4 py-3 text-xs" style={{ color: "#555" }}>{fmtTokens(u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens)}</td>
                   <td className="px-4 py-3 text-xs" style={{ color: "#555" }}>{fmtTokens(u.outputTokens)}</td>
                   <td className="px-4 py-3">
-                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full" style={{ background: u.costUsd > 0.1 ? "#fee2e2" : "#f0fdf4", color: u.costUsd > 0.1 ? "#991b1b" : "#166534" }}>
-                      {fmtCost(u.costUsd)}
-                    </span>
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full" style={{ background: "#fff0f5", color: "#f01563" }}>{fmtCost(u.costUsd)}</span>
+                  </td>
+                  <td className="px-4 py-3 text-[11px]" style={{ color: "#888" }}>
+                    {u.features.slice(0, 3).map((f) => `${f.label} ${fmtCost(f.costUsd)}`).join(", ")}
                   </td>
                   <td className="px-4 py-3 text-xs" style={{ color: "#888" }}>{sinceLabel(u.lastSeen)}</td>
                 </tr>
               ))}
-              {byUser.length === 0 && (
-                <tr><td colSpan={6} className="px-4 py-8 text-center text-xs" style={{ color: "#aaa" }}>No calls in this period</td></tr>
+              {report.users.length === 0 && (
+                <tr><td colSpan={7} className="px-4 py-8 text-center text-xs" style={{ color: "#aaa" }}>No calls in this period</td></tr>
               )}
             </tbody>
           </table>
         </div>
       )}
 
-      {/* ── TAB 2: Par feature ────────────────────────────────────────────── */}
-      {tab === "features" && (
-        <div className="rounded-xl border overflow-hidden" style={{ borderColor: "#eee" }}>
-          <table className="w-full text-sm">
-            <thead>
-              <tr style={{ background: "#f9f9f9", borderBottom: "1px solid #eee" }}>
-                {["Feature", "Calls", "Tokens in", "Tokens out", "Total cost", "Cost / call"].map((h) => (
-                  <th key={h} className="text-left px-4 py-3 text-xs font-semibold" style={{ color: "#555" }}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {byFeature.map((f, i) => (
-                <tr key={f.feature} style={{ borderBottom: i < byFeature.length - 1 ? "1px solid #f5f5f5" : undefined }}>
-                  <td className="px-4 py-3">
-                    <span className="text-xs font-medium px-2 py-1 rounded-lg" style={{ background: "#f5f5f5", color: "#111" }}>
-                      {f.label}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-xs font-semibold" style={{ color: "#111" }}>{f.calls.toLocaleString("en-GB")}</td>
-                  <td className="px-4 py-3 text-xs" style={{ color: "#555" }}>{fmtTokens(f.inputTokens)}</td>
-                  <td className="px-4 py-3 text-xs" style={{ color: "#555" }}>{fmtTokens(f.outputTokens)}</td>
-                  <td className="px-4 py-3">
-                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full" style={{ background: f.costUsd > 0.05 ? "#fee2e2" : "#f0fdf4", color: f.costUsd > 0.05 ? "#991b1b" : "#166534" }}>
-                      {fmtCost(f.costUsd)}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-xs" style={{ color: "#888" }}>{fmtCost(f.costUsd / Math.max(f.calls, 1))}</td>
-                </tr>
-              ))}
-              {byFeature.length === 0 && (
-                <tr><td colSpan={6} className="px-4 py-8 text-center text-xs" style={{ color: "#aaa" }}>No calls in this period</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {/* ── TAB 3: User × Feature (nb appels) ───────────────────────────── */}
+      {/* ── User × Feature (coût) ──────────────────────────────────────── */}
       {tab === "grid" && (
         <div className="overflow-x-auto rounded-xl border" style={{ borderColor: "#eee" }}>
           <table className="text-xs" style={{ borderCollapse: "collapse" }}>
             <thead>
               <tr style={{ background: "#f9f9f9" }}>
-                <th className="px-4 py-3 text-left font-semibold sticky left-0" style={{ color: "#555", background: "#f9f9f9", minWidth: 140, borderBottom: "1px solid #eee", borderRight: "1px solid #eee" }}>
+                <th className="px-4 py-3 text-left font-semibold sticky left-0" style={{ color: "#555", background: "#f9f9f9", minWidth: 160, borderBottom: "1px solid #eee", borderRight: "1px solid #eee" }}>
                   User
                 </th>
-                {allFeatures.map((f) => (
-                  <th key={f} className="px-3 py-3 font-semibold whitespace-nowrap" style={{ color: "#555", borderBottom: "1px solid #eee", borderLeft: "1px solid #f0f0f0" }}>
-                    {featureLabels[f] ?? f}
+                {groupNames.map((g) => (
+                  <th key={g} className="px-3 py-3 font-semibold whitespace-nowrap" style={{ color: "#555", borderBottom: "1px solid #eee", borderLeft: "1px solid #f0f0f0" }}>
+                    {g}
                   </th>
                 ))}
                 <th className="px-3 py-3 font-semibold" style={{ color: "#555", borderBottom: "1px solid #eee", borderLeft: "1px solid #eee" }}>Total</th>
               </tr>
             </thead>
             <tbody>
-              {byUser.map((u, ri) => {
-                const uxf = byUserFeature[u.id] ?? {};
-                const total = Object.values(uxf).reduce((s, n) => s + n, 0);
+              {report.users.map((u, ri) => {
+                const byGroup = new Map(u.groups.map((g) => [g.group, g]));
                 return (
-                  <tr key={u.id} style={{ borderBottom: ri < byUser.length - 1 ? "1px solid #f5f5f5" : undefined }}>
+                  <tr key={u.id} style={{ borderBottom: ri < report.users.length - 1 ? "1px solid #f5f5f5" : undefined }}>
                     <td className="px-4 py-2.5 font-medium sticky left-0" style={{ color: "#111", background: "#fff", borderRight: "1px solid #eee" }}>
-                      <div className="flex items-center gap-2">
-                        <div className="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-semibold shrink-0" style={{ background: "#f01563", color: "#fff" }}>
-                          {initials(u.name)}
-                        </div>
-                        {u.name}
-                      </div>
+                      {u.name}
                     </td>
-                    {allFeatures.map((f) => {
-                      const n = uxf[f] ?? 0;
+                    {groupNames.map((g) => {
+                      const cell = byGroup.get(g);
                       return (
-                        <td key={f} className="px-3 py-2.5 text-center" style={{ borderLeft: "1px solid #f0f0f0", background: n > 0 ? "#fff0f5" : undefined }}>
-                          {n > 0 ? <span className="font-semibold" style={{ color: "#f01563" }}>{n}</span> : <span style={{ color: "#ddd" }}>—</span>}
+                        <td key={g} className="px-3 py-2.5 text-center whitespace-nowrap" style={{ borderLeft: "1px solid #f0f0f0", background: cell ? "#fff0f5" : undefined }} title={cell ? `${cell.calls} calls` : undefined}>
+                          {cell ? <span className="font-semibold" style={{ color: "#f01563" }}>{fmtCost(cell.costUsd)}</span> : <span style={{ color: "#ddd" }}>-</span>}
                         </td>
                       );
                     })}
-                    <td className="px-3 py-2.5 text-center font-semibold" style={{ color: "#111", borderLeft: "1px solid #eee" }}>{total}</td>
+                    <td className="px-3 py-2.5 text-center font-semibold whitespace-nowrap" style={{ color: "#111", borderLeft: "1px solid #eee" }}>{fmtCost(u.costUsd)}</td>
                   </tr>
                 );
               })}
@@ -399,7 +381,72 @@ export function UsageTabs({
         </div>
       )}
 
-      {/* ── TAB 5: Features & Modèles ────────────────────────────────────── */}
+      {/* ── Activité ─────────────────────────────────────────────────────── */}
+      {tab === "activity" && (
+        <div>
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-sm font-semibold" style={{ color: "#111" }}>Latest calls of the period</h3>
+            <div className="flex gap-2">
+              <select
+                value={filterUser}
+                onChange={(e) => setFilterUser(e.target.value)}
+                className="text-xs px-2 py-1.5 rounded-lg border outline-none"
+                style={{ borderColor: "#e5e5e5", color: "#555" }}
+              >
+                <option value="">All users</option>
+                {report.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </select>
+              <select
+                value={filterGroup}
+                onChange={(e) => setFilterGroup(e.target.value)}
+                className="text-xs px-2 py-1.5 rounded-lg border outline-none"
+                style={{ borderColor: "#e5e5e5", color: "#555" }}
+              >
+                <option value="">All features</option>
+                {groupNames.map((g) => <option key={g} value={g}>{g}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className="rounded-xl border overflow-hidden" style={{ borderColor: "#eee" }}>
+            <table className="w-full text-xs">
+              <thead>
+                <tr style={{ background: "#f9f9f9", borderBottom: "1px solid #eee" }}>
+                  {["Date", "User", "Feature", "Call", "Tokens in", "Tokens out", "Cost", "Model"].map((h) => (
+                    <th key={h} className="text-left px-3 py-2.5 font-semibold" style={{ color: "#555" }}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {recentLogs
+                  .filter((l) => (!filterUser || l.userId === filterUser) && (!filterGroup || l.group === filterGroup))
+                  .slice(0, 200)
+                  .map((l) => (
+                    <tr key={l.id} style={{ borderBottom: "1px solid #f5f5f5" }}>
+                      <td className="px-3 py-2" style={{ color: "#888", whiteSpace: "nowrap" }}>{fmtDateShort(l.createdAt)}</td>
+                      <td className="px-3 py-2 font-medium" style={{ color: "#111" }}>{l.userName}</td>
+                      <td className="px-3 py-2" style={{ color: "#555" }}>{l.group}</td>
+                      <td className="px-3 py-2">
+                        <span className="px-1.5 py-0.5 rounded text-[10px]" style={{ background: "#f0f4ff", color: "#3730a3" }}>{l.featureLabel}</span>
+                      </td>
+                      <td className="px-3 py-2" style={{ color: "#555" }}>
+                        {fmtTokens(l.inputTokens)}
+                        {l.cacheReadTokens > 0 && <span style={{ color: "#aaa" }}> ({fmtTokens(l.cacheReadTokens)} cache)</span>}
+                      </td>
+                      <td className="px-3 py-2" style={{ color: "#555" }}>{fmtTokens(l.outputTokens)}</td>
+                      <td className="px-3 py-2 font-medium" style={{ color: "#f01563" }}>{fmtCost(l.costUsd)}</td>
+                      <td className="px-3 py-2" style={{ color: "#aaa" }}>{shortModel(l.model)}</td>
+                    </tr>
+                  ))}
+                {recentLogs.length === 0 && (
+                  <tr><td colSpan={8} className="px-4 py-8 text-center text-xs" style={{ color: "#aaa" }}>No calls in this period</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ── Catalogue features & modèles ────────────────────────────────── */}
       {tab === "catalog" && (
         <div className="space-y-2">
           <div className="flex items-center gap-4 mb-4">
@@ -412,53 +459,38 @@ export function UsageTabs({
               <span className="text-xs" style={{ color: "#888" }}>Fixed model (not configurable)</span>
             </div>
           </div>
-          {Object.entries(FEATURE_DESCRIPTIONS).map(([key, desc]) => {
-            const stat = byFeature.find((f) => f.feature === key);
-            const prefKey = FEATURE_TO_PREF[key];
+          {catalogEntries().map((entry) => {
+            const stat = statsByKey.get(entry.key);
+            const prefKey = FEATURE_TO_PREF[entry.key];
             const configurable = !!prefKey;
-            const currentModelFull = prefKey
-              ? (globalModelPrefs[prefKey] ?? PREF_DEFAULTS[prefKey] ?? "claude-haiku-4-5-20251001")
-              : "claude-haiku-4-5-20251001";
-            const currentModel = shortModel(currentModelFull);
-            const currentColor = MODEL_COLORS[currentModel] ?? { bg: "#f5f5f5", text: "#888" };
+            const modelFull = prefKey ? (globalModelPrefs[prefKey] ?? PREF_DEFAULTS[prefKey]) : stat?.models[0];
+            const model = modelFull ? shortModel(modelFull) : null;
+            const color = (model && MODEL_COLORS[model]) || { bg: "#f5f5f5", text: "#888" };
             return (
               <div
-                key={key}
+                key={entry.key}
                 className="flex items-center gap-4 rounded-xl border px-4 py-3"
                 style={{ borderColor: "#eee", background: configurable ? "#fff" : "#fafafa" }}
               >
-                {/* Status dot */}
-                <span style={{
-                  width: 8, height: 8, borderRadius: "50%", flexShrink: 0,
-                  background: configurable ? "#16a34a" : "#d1d5db",
-                }} />
-
-                {/* Label + description */}
+                <span style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: configurable ? "#16a34a" : "#d1d5db" }} />
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold" style={{ color: configurable ? "#111" : "#888" }}>
-                      {featureLabels[key] ?? key}
-                    </span>
+                    <span className="text-xs font-semibold" style={{ color: "#111" }}>{entry.group} · {entry.label}</span>
                     {!stat && (
                       <span className="text-[10px] px-1.5 py-0.5 rounded" style={{ background: "#f5f5f5", color: "#bbb" }}>
-                        never called
+                        not called in this period
                       </span>
                     )}
                   </div>
-                  <p className="text-[11px] mt-0.5" style={{ color: "#aaa" }}>{desc}</p>
+                  <p className="text-[11px] mt-0.5" style={{ color: "#aaa" }}>{entry.description} · <code>{entry.key}</code></p>
                 </div>
-
-                {/* Right side: model badge + call count */}
                 <div className="flex items-center gap-3 shrink-0">
-                  <span
-                    className="text-[10px] font-semibold px-2 py-0.5 rounded-full"
-                    style={{
-                      background: configurable ? currentColor.bg : "#f3f4f6",
-                      color: configurable ? currentColor.text : "#9ca3af",
-                    }}
-                  >
-                    {currentModel}{!configurable && " - fixed"}
-                  </span>
+                  {stat && <span className="text-[11px]" style={{ color: "#888" }}>{stat.calls} calls · {fmtCost(stat.costUsd)}</span>}
+                  {model && (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full" style={{ background: configurable ? color.bg : "#f3f4f6", color: configurable ? color.text : "#9ca3af" }}>
+                      {model}{!configurable && " - fixed"}
+                    </span>
+                  )}
                 </div>
               </div>
             );
@@ -466,110 +498,7 @@ export function UsageTabs({
         </div>
       )}
 
-      {/* ── TAB 4: Activité ──────────────────────────────────────────────── */}
-      {tab === "activity" && (
-        <div className="space-y-6">
-          {/* Summary per user */}
-          <div>
-            <h3 className="text-sm font-semibold mb-3" style={{ color: "#111" }}>Summary by user</h3>
-            <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))" }}>
-              {byUser.map((u) => (
-                <div key={u.id} className="rounded-xl border p-4" style={{ borderColor: "#eee", background: "#fff" }}>
-                  <div className="flex items-center gap-3 mb-3">
-                    <div className="w-9 h-9 rounded-full flex items-center justify-center text-sm font-semibold shrink-0" style={{ background: "#f01563", color: "#fff" }}>
-                      {initials(u.name)}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold truncate" style={{ color: "#111" }}>{u.name}</p>
-                      <p className="text-xs" style={{ color: "#888" }}>Last activity {sinceLabel(u.lastSeen)}</p>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 mb-3">
-                    <div className="rounded-lg px-3 py-2" style={{ background: "#f9f9f9" }}>
-                      <p className="text-[10px] font-medium mb-0.5" style={{ color: "#888" }}>Calls</p>
-                      <p className="text-lg font-bold" style={{ color: "#111" }}>{u.calls}</p>
-                    </div>
-                    <div className="rounded-lg px-3 py-2" style={{ background: "#f9f9f9" }}>
-                      <p className="text-[10px] font-medium mb-0.5" style={{ color: "#888" }}>Cost</p>
-                      <p className="text-lg font-bold" style={{ color: "#f01563" }}>{fmtCost(u.costUsd)}</p>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {u.features.slice(0, 6).map((f) => (
-                      <span key={f} className="text-[10px] px-1.5 py-0.5 rounded" style={{ background: "#f0f4ff", color: "#3730a3" }}>
-                        {featureLabels[f] ?? f}
-                      </span>
-                    ))}
-                    {u.features.length > 6 && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded" style={{ background: "#f5f5f5", color: "#888" }}>
-                        +{u.features.length - 6}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Detailed log */}
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-sm font-semibold" style={{ color: "#111" }}>Detailed log</h3>
-              <div className="flex gap-2">
-                <select
-                  value={filterUser}
-                  onChange={(e) => setFilterUser(e.target.value)}
-                  className="text-xs px-2 py-1.5 rounded-lg border outline-none"
-                  style={{ borderColor: "#e5e5e5", color: "#555" }}
-                >
-                  <option value="">All users</option>
-                  {byUser.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-                </select>
-                <select
-                  value={filterFeature}
-                  onChange={(e) => setFilterFeature(e.target.value)}
-                  className="text-xs px-2 py-1.5 rounded-lg border outline-none"
-                  style={{ borderColor: "#e5e5e5", color: "#555" }}
-                >
-                  <option value="">All features</option>
-                  {allFeatures.map((f) => <option key={f} value={f}>{featureLabels[f] ?? f}</option>)}
-                </select>
-              </div>
-            </div>
-            <div className="rounded-xl border overflow-hidden" style={{ borderColor: "#eee" }}>
-              <table className="w-full text-xs">
-                <thead>
-                  <tr style={{ background: "#f9f9f9", borderBottom: "1px solid #eee" }}>
-                    {["Date", "User", "Feature", "Tokens in", "Tokens out", "Cost", "Model"].map((h) => (
-                      <th key={h} className="text-left px-3 py-2.5 font-semibold" style={{ color: "#555" }}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredLogs
-                    .filter((l) => (!filterUser || l.user_id === filterUser) && (!filterFeature || l.feature === filterFeature))
-                    .slice(0, 200)
-                    .map((l, i) => (
-                      <tr key={l.id ?? i} style={{ borderBottom: "1px solid #f5f5f5" }}>
-                        <td className="px-3 py-2" style={{ color: "#888", whiteSpace: "nowrap" }}>{fmtDateShort(l.created_at)}</td>
-                        <td className="px-3 py-2 font-medium" style={{ color: "#111" }}>{l.userName}</td>
-                        <td className="px-3 py-2">
-                          <span className="px-1.5 py-0.5 rounded text-[10px]" style={{ background: "#f0f4ff", color: "#3730a3" }}>
-                            {l.featureLabel}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2" style={{ color: "#555" }}>{fmtTokens(l.input_tokens)}</td>
-                        <td className="px-3 py-2" style={{ color: "#555" }}>{fmtTokens(l.output_tokens)}</td>
-                        <td className="px-3 py-2 font-medium" style={{ color: "#f01563" }}>{fmtCost(l.costUsd)}</td>
-                        <td className="px-3 py-2" style={{ color: "#aaa" }}>{l.model.replace("claude-", "").replace("-20251001", "")}</td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
+      <p className="text-[11px] mt-6" style={{ color: "#aaa" }}>{pricingNote}</p>
     </div>
   );
 }

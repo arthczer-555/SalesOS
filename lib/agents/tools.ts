@@ -38,6 +38,7 @@ import { accountMeetingsTools } from "@/lib/chat/tools/account-meetings";
 import { pipelineReviewTools } from "@/lib/chat/tools/pipeline-review";
 import { callUpdatesTools } from "@/lib/chat/tools/call-updates";
 import { closedLostTools } from "@/lib/chat/tools/closed-lost";
+import { aiUsageTools } from "@/lib/chat/tools/ai-usage";
 import type { ToolModule } from "@/lib/chat/tools/types";
 import { WRITE_TOOLS } from "@/lib/chat/tools/registry";
 import type { AgentSourceKey } from "./sources";
@@ -55,6 +56,7 @@ const MODULES_BY_SOURCE: Record<AgentSourceKey, ToolModule[]> = {
   notion: [notionTools],
   linkedin: [linkedinTools],
   web: [webTools],
+  ai_usage: [aiUsageTools],
 };
 
 /**

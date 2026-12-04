@@ -3,174 +3,130 @@ import { redirect } from "next/navigation";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { isAdmin } from "@/lib/admin";
 import { db } from "@/lib/db";
-import { UsageTabs } from "./_components/usage-tabs";
+import { describeFeature } from "@/lib/usage/catalog";
+import { estimateCostUsd, normalizeModel, PRICING_NOTE } from "@/lib/usage/pricing";
+import {
+  isMonthKey,
+  loadUsageReport,
+  loadUserNames,
+  monthKey,
+  monthLabel,
+  monthRange,
+  previousMonthKey,
+  SYSTEM_USER_KEY,
+  SYSTEM_USER_LABEL,
+} from "@/lib/usage/report";
+import { UsageTabs, type RecentLog } from "./_components/usage-tabs";
+import { MonthlyReportButton } from "./_components/monthly-report-button";
 
 export const metadata: Metadata = { title: "Logs & Usage" };
 
 export const dynamic = "force-dynamic";
 
-const PRICING: Record<string, { input: number; output: number }> = {
-  "claude-haiku-4-5":        { input: 1,  output: 5  },
-  "claude-haiku-4-5-20251001": { input: 1, output: 5  },
-  "claude-sonnet-4-6":       { input: 3,  output: 15 }, // logs historiques
-  "claude-sonnet-5-5":       { input: 2,  output: 10 },
-  "claude-opus-4-6":         { input: 5,  output: 25 },
-  "claude-opus-4-8":         { input: 5,  output: 25 },
-};
-const DEFAULT_PRICE = { input: 1, output: 5 };
+// Périodes : agrégées côté serveur sur TOUTES les lignes (lecture paginée de
+// lib/usage/report.ts). L'ancienne page chargeait les 1000 derniers appels et
+// filtrait côté client : ~10 jours d'historique, des features absentes.
+const FIXED_RANGES = [
+  { key: "today", label: "Today" },
+  { key: "7d", label: "7d" },
+  { key: "30d", label: "30d" },
+  { key: "90d", label: "3 months" },
+  { key: "all", label: "All" },
+] as const;
 
-// Appels passés par la Batch API (feature suffixée _batch) : -50 % sur les tokens.
-function cost(model: string, input: number, output: number, feature?: string | null) {
-  const p = PRICING[model] ?? DEFAULT_PRICE;
-  const factor = feature?.endsWith("_batch") ? 0.5 : 1;
-  return ((input / 1_000_000) * p.input + (output / 1_000_000) * p.output) * factor;
+function resolveRange(range: string | undefined): { key: string; from: Date; to: Date; label: string } {
+  const now = new Date();
+  if (isMonthKey(range)) {
+    const r = monthRange(range);
+    return { key: range, from: r.from, to: r.to < now ? r.to : now, label: monthLabel(range) };
+  }
+  switch (range) {
+    case "today": {
+      const d = new Date(now);
+      d.setUTCHours(0, 0, 0, 0);
+      return { key: "today", from: d, to: now, label: "Today (UTC)" };
+    }
+    case "7d":
+      return { key: "7d", from: new Date(now.getTime() - 7 * 86_400_000), to: now, label: "Last 7 days" };
+    case "90d":
+      return { key: "90d", from: new Date(now.getTime() - 90 * 86_400_000), to: now, label: "Last 3 months" };
+    case "all":
+      return { key: "all", from: new Date(Date.UTC(2020, 0, 1)), to: now, label: "All time" };
+    default:
+      return { key: "30d", from: new Date(now.getTime() - 30 * 86_400_000), to: now, label: "Last 30 days" };
+  }
 }
 
-const FEATURE_LABELS: Record<string, string> = {
-  chat:                    "Chat",
-  briefing:                "Briefing",
-  prospection_search:      "Prospecting - AI search",
-  prospection_generate:    "Prospecting - Email",
-  prospection_bulk:        "Prospecting - Bulk email",
-  prospection_details:     "Prospecting - Details",
-  prospecting_research:    "Prospecting - Research brief",
-  prospecting_write:       "Prospecting - Sequence writing",
-  prospecting_step:        "Prospecting - Step rewrite / quick email",
-  prospecting_propose:     "Prospecting - Sequence draft (AI)",
-  prospecting_distill:     "Prospecting - Notion messaging",
-  deals_analyze:           "Deals - Analysis",
-  deals_loss_analyze:      "Deals - Loss analysis",
-  deals_email:             "Deals - Email",
-  deals_score:             "Deals - Score",
-  deals_score_batch:       "Deals - Score (bi-monthly batch, -50%)",
-  conversations:           "Chat - Auto title (Haiku)",
-  clients_enrich_fields:   "Clients - 30 fields extraction",
-  clients_coach_brief:     "Clients - Coach brief",
-  clients_deal_recap:      "Clients - Deal recap",
-  rag_insights:            "RAG Insights - Question judge",
-  rag_gaps:                "RAG Insights - Notion gaps",
-};
-
-export type RawLog = {
-  id: string;
-  user_id: string | null;
-  model: string;
-  feature: string | null;
-  input_tokens: number;
-  output_tokens: number;
-  created_at: string;
-};
-
-// Clé d'agrégation pour les appels sans user attribué (cron, webhooks,
-// résolveurs internes). Affichée comme "Système (cron / non-attribué)".
-const SYSTEM_USER_KEY = "__system__";
-const SYSTEM_USER_LABEL = "System (cron / unattributed)";
-
-export type UserMeta = { id: string; name: string | null; email: string };
-
-export default async function AdminLogsPage() {
+export default async function AdminLogsPage({ searchParams }: { searchParams: Promise<{ range?: string }> }) {
   const user = await getAuthenticatedUser();
   if (!user || !isAdmin(user)) redirect("/");
 
-  const [{ data: logs }, { data: users }, { data: globalModelEntry }] = await Promise.all([
-    db.from("usage_logs")
-      .select("id, user_id, model, feature, input_tokens, output_tokens, created_at")
-      .order("created_at", { ascending: false })
-      .limit(1000),
-    db.from("users").select("id, name, email"),
+  const { range: rangeParam } = await searchParams;
+  const range = resolveRange(rangeParam);
+  const thisMonth = monthKey(new Date());
+  const monthRanges = [
+    { key: thisMonth, label: "This month" },
+    { key: previousMonthKey(thisMonth), label: monthLabel(previousMonthKey(thisMonth)).split(" ")[0] },
+  ];
+
+  const [loaded, names, { data: globalModelEntry }] = await Promise.all([
+    loadUsageReport({ from: range.from, to: range.to }),
+    loadUserNames(),
     db.from("guide_defaults").select("content").eq("key", "model_preferences").single(),
   ]);
 
   let globalModelPrefs: Record<string, string> = {};
   try { if (globalModelEntry?.content) globalModelPrefs = JSON.parse(globalModelEntry.content); } catch { /* ignore */ }
 
-  const userMap = new Map<string, UserMeta>((users ?? []).map((u) => [u.id, u]));
-
-  // ── Aggregate: by user ────────────────────────────────────────────────────
-  type UserStat = {
-    id: string; name: string; calls: number;
-    inputTokens: number; outputTokens: number; costUsd: number; lastSeen: string;
-    features: Set<string>;
-  };
-  const byUser = new Map<string, UserStat>();
-  for (const log of logs ?? []) {
-    const key = log.user_id ?? SYSTEM_USER_KEY;
-    const u = log.user_id ? userMap.get(log.user_id) : null;
-    const name = log.user_id ? (u?.name ?? u?.email ?? log.user_id) : SYSTEM_USER_LABEL;
-    const cur = byUser.get(key) ?? { id: key, name, calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, lastSeen: log.created_at, features: new Set<string>() };
-    cur.calls++;
-    cur.inputTokens += log.input_tokens;
-    cur.outputTokens += log.output_tokens;
-    cur.costUsd += cost(log.model, log.input_tokens, log.output_tokens, log.feature);
-    if (log.created_at > cur.lastSeen) cur.lastSeen = log.created_at;
-    if (log.feature) cur.features.add(log.feature);
-    byUser.set(key, cur);
-  }
-
-  // ── Aggregate: by feature ─────────────────────────────────────────────────
-  type FeatureStat = { feature: string; label: string; calls: number; inputTokens: number; outputTokens: number; costUsd: number };
-  const byFeature = new Map<string, FeatureStat>();
-  for (const log of logs ?? []) {
-    const key = log.feature ?? "unknown";
-    const cur = byFeature.get(key) ?? { feature: key, label: FEATURE_LABELS[key] ?? key, calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
-    cur.calls++;
-    cur.inputTokens += log.input_tokens;
-    cur.outputTokens += log.output_tokens;
-    cur.costUsd += cost(log.model, log.input_tokens, log.output_tokens, log.feature);
-    byFeature.set(key, cur);
-  }
-
-  // ── Aggregate: user × feature (call count) ───────────────────────────────
-  const byUserFeature: Record<string, Record<string, number>> = {};
-  for (const log of logs ?? []) {
-    const f = log.feature ?? "unknown";
-    const key = log.user_id ?? SYSTEM_USER_KEY;
-    if (!byUserFeature[key]) byUserFeature[key] = {};
-    byUserFeature[key][f] = (byUserFeature[key][f] ?? 0) + 1;
-  }
-
-  // Serialise Sets
-  const byUserSerial = Array.from(byUser.values()).map((u) => ({
-    ...u, features: Array.from(u.features),
-  })).sort((a, b) => b.costUsd - a.costUsd);
-
-  const byFeatureSerial = Array.from(byFeature.values()).sort((a, b) => b.costUsd - a.costUsd);
-
-  const allFeatures = byFeatureSerial.map((f) => f.feature);
-
-  const rawLogs = (logs ?? []).map((l) => ({
-    ...l,
-    // Normalise les calls système (user_id null) avec une clé sentinelle.
-    // Le client traite tout comme une string et affiche le label dédié.
-    user_id: l.user_id ?? SYSTEM_USER_KEY,
-    userName: l.user_id
-      ? (userMap.get(l.user_id)?.name ?? userMap.get(l.user_id)?.email ?? l.user_id)
-      : SYSTEM_USER_LABEL,
-    featureLabel: FEATURE_LABELS[l.feature ?? ""] ?? l.feature ?? "—",
-    costUsd: cost(l.model, l.input_tokens, l.output_tokens, l.feature),
-  }));
+  const recentLogs: RecentLog[] = loaded.ok
+    ? loaded.rows.slice(-300).reverse().map((l) => {
+        const info = describeFeature(l.feature);
+        return {
+          id: l.id,
+          userId: l.user_id ?? SYSTEM_USER_KEY,
+          userName: l.user_id ? names.get(l.user_id) ?? l.user_id : SYSTEM_USER_LABEL,
+          featureKey: info.key,
+          featureLabel: info.label,
+          group: info.group,
+          model: normalizeModel(l.model),
+          inputTokens: l.input_tokens + l.cache_read_tokens + l.cache_write_tokens,
+          cacheReadTokens: l.cache_read_tokens,
+          outputTokens: l.output_tokens,
+          costUsd: estimateCostUsd(l),
+          createdAt: l.created_at,
+        };
+      })
+    : [];
 
   return (
     <div className="p-8 max-w-6xl mx-auto">
-      <div className="flex items-center gap-4 mb-8">
-        <a href="/admin" className="text-sm" style={{ color: "#aaa" }}>← Admin</a>
-        <div>
-          <h1 className="text-xl font-semibold" style={{ color: "#111" }}>Logs & Usage</h1>
-          <p className="text-sm mt-0.5" style={{ color: "#888" }}>
-            {(logs ?? []).length} Claude calls logged
-          </p>
+      <div className="flex items-start justify-between gap-4 mb-8">
+        <div className="flex items-center gap-4">
+          <a href="/admin" className="text-sm" style={{ color: "#aaa" }}>← Admin</a>
+          <div>
+            <h1 className="text-xl font-semibold" style={{ color: "#111" }}>Logs & Usage</h1>
+            <p className="text-sm mt-0.5" style={{ color: "#888" }}>
+              {range.label}: {loaded.ok ? `${loaded.report.totals.calls.toLocaleString("en-GB")} Claude calls` : "usage logs unreadable"}
+            </p>
+          </div>
         </div>
+        <MonthlyReportButton />
       </div>
 
-      <UsageTabs
-        byUser={byUserSerial}
-        byFeature={byFeatureSerial}
-        allFeatures={allFeatures}
-        byUserFeature={byUserFeature}
-        rawLogs={rawLogs}
-        featureLabels={FEATURE_LABELS}
-        globalModelPrefs={globalModelPrefs}
-      />
+      {loaded.ok ? (
+        <UsageTabs
+          report={loaded.report}
+          recentLogs={recentLogs}
+          globalModelPrefs={globalModelPrefs}
+          ranges={[...FIXED_RANGES, ...monthRanges]}
+          activeRange={range.key}
+          pricingNote={PRICING_NOTE}
+        />
+      ) : (
+        <div className="rounded-xl border px-4 py-6 text-sm" style={{ borderColor: "#fecaca", background: "#fef2f2", color: "#991b1b" }}>
+          Could not read usage_logs: {loaded.error}. No figure is shown rather than a wrong one.
+        </div>
+      )}
     </div>
   );
 }

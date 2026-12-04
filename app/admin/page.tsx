@@ -5,6 +5,8 @@ import { isAdmin } from "@/lib/admin";
 import { db } from "@/lib/db";
 import { UsersTable } from "./_components/users-table";
 import { readSalesRolesMap } from "@/lib/users/read-sales-roles";
+import { fetchUsageRows, type UsageRow } from "@/lib/usage/report";
+import { estimateCostUsd } from "@/lib/usage/pricing";
 import { DEFAULT_PROSPECTION_GUIDE } from "@/lib/guides/prospection";
 import { GuideEditor } from "../settings/_components/guide-editor";
 import { ModelPreferencesAdmin } from "./_components/model-preferences-admin";
@@ -37,58 +39,28 @@ export default async function AdminPage() {
     .eq("service", "claude");
 
   const now = new Date();
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
 
-  // Supabase returns max 1000 rows by default — paginate to get all logs
-  type LogRow = { user_id: string; model: string; input_tokens: number; output_tokens: number };
-  async function fetchAllLogs(filter?: { gte?: { col: string; val: string } }): Promise<LogRow[]> {
-    const all: LogRow[] = [];
-    const PAGE = 1000;
-    let from = 0;
-    while (true) {
-      let q = db.from("usage_logs").select("user_id, model, input_tokens, output_tokens");
-      if (filter?.gte) q = q.gte(filter.gte.col, filter.gte.val);
-      const { data } = await q.range(from, from + PAGE - 1);
-      if (!data || data.length === 0) break;
-      all.push(...(data as LogRow[]));
-      if (data.length < PAGE) break;
-      from += PAGE;
-    }
-    return all;
-  }
-
-  const [allLogs, monthLogs] = await Promise.all([
-    fetchAllLogs(),
-    fetchAllLogs({ gte: { col: "created_at", val: monthStart } }),
-  ]);
+  // Lecture paginée de tous les logs (lib/usage/report.ts) et tarifs communs
+  // (lib/usage/pricing.ts) : mêmes coûts que /admin/logs et le bilan Slack.
+  const allFetched = await fetchUsageRows({ from: new Date(Date.UTC(2020, 0, 1)) });
+  const allLogs: UsageRow[] = allFetched.ok ? allFetched.rows : [];
+  const monthLogs = allLogs.filter((l) => new Date(l.created_at) >= monthStart);
 
   const keyMap = new Map((keys ?? []).map((k) => [k.user_id, k.is_active]));
-
-  // Pricing per model ($/M tokens)
-  const PRICING: Record<string, { input: number; output: number }> = {
-    "claude-haiku-4-5":  { input: 1, output: 5  },
-    "claude-haiku-4-5-20251001": { input: 1, output: 5  },
-    "claude-sonnet-4-6": { input: 3, output: 15 }, // logs historiques
-    "claude-sonnet-5-5": { input: 2, output: 10 },
-    "claude-opus-4-6":   { input: 5, output: 25 },
-    "claude-opus-4-8":   { input: 5, output: 25 },
-  };
-  const DEFAULT_PRICE = { input: 1, output: 5 };
 
   type UsageStat = { input: number; output: number; costUsd: number };
   const EMPTY: UsageStat = { input: 0, output: 0, costUsd: 0 };
 
-  function aggregate(logs: typeof allLogs): Map<string, UsageStat> {
+  function aggregate(logs: UsageRow[]): Map<string, UsageStat> {
     const map = new Map<string, UsageStat>();
-    for (const log of logs ?? []) {
+    for (const log of logs) {
+      if (!log.user_id) continue;
       const cur = map.get(log.user_id) ?? { ...EMPTY };
-      const price = PRICING[log.model] ?? DEFAULT_PRICE;
       map.set(log.user_id, {
-        input: cur.input + log.input_tokens,
+        input: cur.input + log.input_tokens + log.cache_read_tokens + log.cache_write_tokens,
         output: cur.output + log.output_tokens,
-        costUsd: cur.costUsd
-          + (log.input_tokens / 1_000_000) * price.input
-          + (log.output_tokens / 1_000_000) * price.output,
+        costUsd: cur.costUsd + estimateCostUsd(log),
       });
     }
     return map;

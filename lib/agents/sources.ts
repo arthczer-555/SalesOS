@@ -20,7 +20,8 @@ export type AgentSourceKey =
   | "improvement_plan"
   | "notion"
   | "linkedin"
-  | "web";
+  | "web"
+  | "ai_usage";
 
 export type AgentSourceDef = {
   key: AgentSourceKey;
@@ -104,6 +105,13 @@ export const AGENT_SOURCES: AgentSourceDef[] = [
     label: "Web search",
     description: "News and public web pages (companies, competitors, market).",
     logo: "web",
+  },
+  {
+    key: "ai_usage",
+    label: "AI usage costs",
+    description:
+      "What CoachelloHQ's Claude API calls cost, as on Admin > Logs & Usage and in the monthly Slack report: total in dollars, calls and tokens for a month or the last N days, split by product feature (CoachelloAI, Agents, Clients, Sales Coach, Deals, New meetings, Inbound leads, Prospecting, Signals, Marketing, Watch List, Org chart, Briefing, RAG Insights), by call inside each feature, and by person (System = crons and webhooks). Admins see everyone, anyone else only their own calls. Estimated from CoachelloHQ logs at Anthropic list prices: not the Anthropic invoice, and calls made outside CoachelloHQ are not included.",
+    logo: "coachello",
   },
 ];
 

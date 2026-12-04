@@ -151,13 +151,12 @@ export async function runChat(args: {
     emit,
   });
 
-  // usage_logs n'a que input/output : on loggue un input "équivalent-coût"
-  // (frais x1 + cache write x1.25 + cache read x0.1) pour que le dashboard
-  // admin, qui multiplie par le tarif input du modèle, reflète le coût réel
-  // malgré le prompt caching.
-  const costEquivalentInput = Math.round(
-    result.inputTokens + result.cacheWriteTokens * 1.25 + result.cacheReadTokens * 0.1
-  );
-  logUsage(userId, chatModel, costEquivalentInput, result.outputTokens, "chat");
+  // Tokens de cache loggés à part : leur prix dépend du modèle
+  // (lib/usage/pricing.ts). Avant le 2026-12-04, repliés dans input_tokens
+  // en "équivalent-coût" (lecture x0.1).
+  logUsage(userId, chatModel, result.inputTokens, result.outputTokens, "chat", {
+    read: result.cacheReadTokens,
+    write: result.cacheWriteTokens,
+  });
   return result;
 }

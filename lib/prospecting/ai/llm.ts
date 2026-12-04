@@ -57,15 +57,11 @@ export async function callTool<T>(opts: {
     cacheRead: message.usage.cache_read_input_tokens ?? 0,
     cacheWrite: message.usage.cache_creation_input_tokens ?? 0,
   };
-  // usage_logs n'a que input/output : input "équivalent-coût" (frais x1 +
-  // écriture cache x1.25 + lecture cache x0.1), même convention que le chat.
-  logUsage(
-    opts.userId,
-    opts.model,
-    Math.round(usage.input + usage.cacheWrite * 1.25 + usage.cacheRead * 0.1),
-    usage.output,
-    opts.feature,
-  );
+  // Tokens de cache loggés à part (prix propre au modèle, lib/usage/pricing.ts).
+  logUsage(opts.userId, opts.model, usage.input, usage.output, opts.feature, {
+    read: usage.cacheRead,
+    write: usage.cacheWrite,
+  });
 
   if (message.stop_reason === "refusal") throw new ToolCallError("The model declined to write this message.");
   const block = message.content.find((b): b is Anthropic.ToolUseBlock => b.type === "tool_use" && b.name === opts.tool.name);
