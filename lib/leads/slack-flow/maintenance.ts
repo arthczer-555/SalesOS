@@ -6,9 +6,11 @@
 // 3. rattrapage des posts de #1a manqués (événement Slack perdu ou non souscrit),
 //    seulement ceux postés depuis l'allumage du réglage ;
 // 4. lecture de secours des fils ouverts (même clé que l'événement : jamais traité deux fois) ;
-// 5. un rappel en DM au validateur, 24 h après une proposition restée sans owner.
+// 5. un rappel en DM au validateur, 24 h après une proposition restée sans owner ;
+// 6. Contact owner des leads validés dans l'heure reposé sur l'AE choisi.
 
 import { db } from "@/lib/db";
+import { setContactOwner } from "@/lib/hubspot/contact-writes";
 import { syncLeadsFromSlack } from "@/lib/leads/sync";
 import { loadRoster } from "@/lib/meetings/roster";
 import { permalinkOf } from "@/lib/meetings/slack-io";
@@ -23,6 +25,7 @@ import { OPEN_STATUSES, type ProposalRow } from "./types";
 const MAX_ANALYSIS_ATTEMPTS = 3;
 const MAX_THREAD_POLLS = 15;
 const CATCH_UP_WINDOW_MS = 24 * 3_600_000;
+const OWNER_RECHECK_WINDOW_MS = 3_600_000;
 
 export interface LeadMaintenanceResult {
   redispatched: number;
@@ -30,10 +33,11 @@ export interface LeadMaintenanceResult {
   caughtUp: number;
   polled: number;
   reminded: number;
+  ownersFixed: number;
 }
 
 export async function runLeadMaintenance(dispatch: (id: string) => Promise<void>, now = new Date()): Promise<LeadMaintenanceResult> {
-  const out: LeadMaintenanceResult = { redispatched: 0, gaveUp: 0, caughtUp: 0, polled: 0, reminded: 0 };
+  const out: LeadMaintenanceResult = { redispatched: 0, gaveUp: 0, caughtUp: 0, polled: 0, reminded: 0, ownersFixed: 0 };
   const mode = await flowMode();
   if (mode === "off") return out;
   const nowIso = now.toISOString();
@@ -138,6 +142,27 @@ export async function runLeadMaintenance(dispatch: (id: string) => Promise<void>
       ).catch(() => null);
       out.reminded++;
     }
+  }
+
+  // 6. Contact owner des leads validés dans l'heure (fenêtre modale et fil Slack).
+  //    Un nouveau rattachement contact -> société déclenche le réglage HubSpot
+  //    "Assign company owner to contact by default", qui remplace l'owner par
+  //    celui de la société quelques secondes APRÈS l'écriture de la validation
+  //    (vu le 07/12 sur le lead gsm). L'AE choisi est reposé pendant une heure
+  //    seulement : au-delà, un changement d'owner dans HubSpot est un choix humain.
+  const { data: validated, error: validatedErr } = await db
+    .from("leads")
+    .select("id, hubspot_contact_id, owner_hubspot_id")
+    .eq("validation_status", "validated")
+    .gte("validated_at", new Date(now.getTime() - OWNER_RECHECK_WINDOW_MS).toISOString())
+    .not("hubspot_contact_id", "is", null)
+    .not("owner_hubspot_id", "is", null)
+    .limit(50);
+  if (validatedErr) console.warn("[lead-slack] contact owner check skipped:", validatedErr.message);
+  for (const lead of (validated ?? []) as { id: string; hubspot_contact_id: string; owner_hubspot_id: string }[]) {
+    const res = await setContactOwner(lead.hubspot_contact_id, lead.owner_hubspot_id, { triggeredBy: "lead_validation", actor: "lead-maintenance", leadId: lead.id });
+    if (!res.ok) console.warn(`[lead-slack] contact owner of lead ${lead.id} not fixed: ${res.error}`);
+    else if (res.changed) out.ownersFixed++;
   }
   return out;
 }

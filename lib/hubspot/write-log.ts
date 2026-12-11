@@ -18,6 +18,7 @@ export type WriteAction =
   | "loss_category"
   | "reactivation"
   | "contact_unqualified"
+  | "contact_owner"
   | "create_contact"
   | "create_company"
   | "archive_deal"

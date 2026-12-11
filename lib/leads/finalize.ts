@@ -10,13 +10,15 @@
 //  - prospection (secours) : finalizeLeadProspection, carte Prospection /
 //    R1 scheduled à la validation. Variante TEST : finalizeLeadAsTest.
 // Communs : Source obligatoire, owner d'une entreprise existante jamais modifié,
-// contact créé sans lifecycle (réglage contact_lifecycle_write), lien possible
-// vers une carte ouverte ("Link to this deal").
+// Contact owner = l'AE choisi même sur un contact existant (11/12), contact créé
+// sans lifecycle (réglage contact_lifecycle_write), lien possible vers une carte
+// ouverte ("Link to this deal").
 
 import { db } from "@/lib/db";
 import { createCompany as hubspotCreateCompany, hubspotAssociate, hubspotFetch, hubspotSearchAll, PUBLIC_EMAIL_DOMAINS_FOR_DEAL_LOOKUP } from "@/lib/hubspot";
 import { findOrCreateHubspotContact } from "@/lib/hubspot-contacts";
 import { openCardsOfContact } from "@/lib/hubspot/cards";
+import { setContactOwner } from "@/lib/hubspot/contact-writes";
 import { loadCutoverState, type CutoverState } from "@/lib/hubspot/cutover";
 import { REFUSAL_LABELS, createProspectionDeal, type Refusal } from "@/lib/hubspot/deal-writes";
 import { PIPELINE_IDS, STAGE_IDS, isTestDealName } from "@/lib/hubspot/pipeline-model";
@@ -334,7 +336,26 @@ async function resolveContactAndCompany(
   } catch (e) {
     warnings.push(`Company: ${errMsg(e)}`);
   }
+
+  // Contact owner = l'AE choisi (décision du 11/12), même sur un contact qui
+  // existait : findOrCreateHubspotContact ne le pose qu'à la création. Écrit
+  // après le rattachement à la société : un nouveau rattachement déclenche le
+  // réglage HubSpot "Assign company owner to contact by default", qui passe
+  // quelques secondes plus tard ; la maintenance des leads repose alors l'AE.
+  const owner = await setContactOwner(contactId, input.owner.hubspotOwnerId, {
+    triggeredBy: "lead_validation",
+    actor: input.validatedBy.email ?? input.validatedBy.id,
+    leadId: input.leadId,
+  });
+  if (!owner.ok) warnings.push(`Contact owner not updated in HubSpot: ${owner.error}`);
   return { ok: true, contactId, companyId };
+}
+
+/** Contact owner aligné sur l'owner de la tâche (lead revalidé). Avertissement si l'écriture échoue. */
+async function alignContactOwner(input: FinalizeInput, contactId: string | null, actor: string, warnings: string[]) {
+  if (!contactId) return;
+  const res = await setContactOwner(contactId, input.owner.hubspotOwnerId, { triggeredBy: "lead_validation", actor, leadId: input.leadId });
+  if (!res.ok) warnings.push(`Contact owner not updated in HubSpot: ${res.error}`);
 }
 
 async function loadSettingsOr503(): Promise<CutoverState | { ok: false; status: number; error: string }> {
@@ -619,10 +640,14 @@ async function revalidateTaskLead(input: FinalizeInput, prior: PriorValidation, 
     linked: false,
   };
   if (!prior.ownerHubspotId || prior.ownerHubspotId === input.owner.hubspotOwnerId) {
-    return { ...base, reused: true, warnings: ["Already validated: the existing call task was kept, nothing was sent again."] };
+    // Lead validé avant le 11/12 : revalider avec le même owner corrige le contact.
+    warnings.push("Already validated: the existing call task was kept, nothing was sent again.");
+    await alignContactOwner(input, contactId, actor, warnings);
+    return { ...base, reused: true, warnings };
   }
   const moved = await updateTaskOwner(taskId, input.owner.hubspotOwnerId, { triggeredBy: "lead_validation", actor, isTest: false, leadId: input.leadId });
   if (!moved.ok) return taskRefusalToResult(moved);
+  await alignContactOwner(input, contactId, actor, warnings);
   await persistLeadExtras(input, { taskId });
   const { error } = await db
     .from("lead_analyses")
