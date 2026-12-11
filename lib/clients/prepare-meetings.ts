@@ -1,9 +1,10 @@
 import { db } from "../db";
 import { fetchDealContext } from "../hubspot";
+import { getClientBilling } from "./billing-link";
 import { contextDealIds, loadClaapMeetingsForDeals } from "./context";
 import { discoverClaapMeetingCandidates } from "./claap-discovery";
 import { notifyOwnerToConfirmMeetings } from "./notify-confirm-meetings";
-import type { MeetingCandidate } from "./types";
+import type { ClientRow, MeetingCandidate } from "./types";
 
 export type PrepareMeetingsResult =
   | { ok: true; candidates: number; alreadyPrepared?: boolean }
@@ -18,11 +19,13 @@ export type PrepareMeetingsResult =
 // confirmé, en cours, ou enrichi), on ne refait rien. Re-jouable tant qu'on est
 // en attente — un nouveau scan rafraîchit les candidats.
 export async function prepareMeetingConfirmation(clientId: string): Promise<PrepareMeetingsResult> {
+  // select("*") : merged_clients et billing_sheet_rows (migrations optionnelles)
+  // servent au match billing et peuvent ne pas exister.
   const { data: row, error: rowErr } = await db
     .from("clients")
-    .select("id, hubspot_deal_id, enrichment_status")
+    .select("*")
     .eq("id", clientId)
-    .single();
+    .single<ClientRow>();
 
   if (rowErr || !row) {
     return { ok: false, error: rowErr?.message ?? "Client not found" };
@@ -38,6 +41,12 @@ export async function prepareMeetingConfirmation(clientId: string): Promise<Prep
     // propres contacts et meetings analysés. Pas d'engagements : la discovery
     // ne lit que la company et les contacts.
     const deal = await fetchDealContext(row.hubspot_deal_id, { includeLinkedDeals: true, withEngagements: false });
+    // Billing dès l'import (1 download du sheet revenue, sans IA) : sinon une
+    // fiche en attente de confirmation reste "Not in sheet" jusqu'à son
+    // enrichissement, puisque refresh et cron hebdo ne couvraient que les
+    // fiches 'done' (cas XPeng, Safran, Antea le 2026-12-11). null si le sheet
+    // est illisible : on n'écrit rien.
+    const billingPromise = getClientBilling(row, deal?.company?.name ?? deal?.name ?? "");
     const indexed = await loadClaapMeetingsForDeals(contextDealIds(row.hubspot_deal_id, deal));
     const alreadyIndexed = new Set(indexed.map((m) => m.recording_id));
     const discovered = await discoverClaapMeetingCandidates(deal, alreadyIndexed).catch((e) => {
@@ -63,12 +72,14 @@ export async function prepareMeetingConfirmation(clientId: string): Promise<Prep
       return dbb - da;
     });
 
+    const billing = await billingPromise;
     const { error: updErr } = await db
       .from("clients")
       .update({
         pending_meeting_candidates: candidates,
         enrichment_status: "awaiting_meetings",
         updated_at: new Date().toISOString(),
+        ...(billing ? { billing, billing_refreshed_at: new Date().toISOString() } : {}),
       })
       .eq("id", clientId);
     if (updErr) throw new Error(`update failed: ${updErr.message}`);

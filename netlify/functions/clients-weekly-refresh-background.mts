@@ -8,9 +8,10 @@ import type { MergedClient } from "../../lib/clients/types";
 // clients_billing_link.sql) : retirées de la lecture tant qu'elles manquent.
 const OPTIONAL_COLUMNS = ["merged_clients", "billing_sheet_rows"];
 
-// Job hebdo : (1) sync facturation pour tous les clients 'done' (1 seul
-// download du fichier revenue, match en mémoire), puis (2) un refresh par
-// client, chacun dans SA propre Background Function (clients-refresh-background,
+// Job hebdo : (1) sync facturation pour toutes les fiches, enrichies ou non (1
+// seul download du fichier revenue, match en mémoire, sans IA : une fiche en
+// attente de confirmation des meetings a aussi son montant), puis (2) un refresh
+// par client 'done', chacun dans SA propre Background Function (clients-refresh-background,
 // trigger "cron") : chaque refresh enchaîne plusieurs appels IA (1 à 2 min) et
 // une boucle séquentielle ici dépasserait les 15 min de runtime au-delà d'une
 // dizaine de clients. Les déclenchements sont espacés de 5 s pour lisser la
@@ -32,8 +33,8 @@ export default async (req: Request) => {
   // merged_clients : noms des fiches absorbées par une fusion, matchés aussi dans
   // le sheet revenue. billing_sheet_rows : lignes reliées à la main, qui
   // remplacent le match par nom (cf. lib/clients/billing-link.ts).
-  const load = (columns: string[]) => db.from("clients").select(columns.join(", ")).eq("enrichment_status", "done");
-  let columns = ["id", "company_name", ...OPTIONAL_COLUMNS];
+  const load = (columns: string[]) => db.from("clients").select(columns.join(", "));
+  let columns = ["id", "company_name", "enrichment_status", ...OPTIONAL_COLUMNS];
   let { data: clients, error } = await load(columns);
   for (let i = 0; i < OPTIONAL_COLUMNS.length && error; i++) {
     const message = error.message;
@@ -46,21 +47,25 @@ export default async (req: Request) => {
     console.error("[clients-weekly-refresh-bg] failed to load clients:", error.message);
     return;
   }
-  const list = (clients ?? []) as unknown as Array<{
+  const all = (clients ?? []) as unknown as Array<{
     id: string;
     company_name: string;
+    enrichment_status: string;
     merged_clients?: MergedClient[] | null;
     billing_sheet_rows?: string[] | null;
   }>;
+  // Le refresh ne tourne que sur les fiches enrichies (runClientRefresh saute
+  // les autres) : pas la peine de lui envoyer les fiches en attente.
+  const list = all.filter((c) => c.enrichment_status === "done");
   const cronUserId = await resolveCronUserId();
-  console.log(`[clients-weekly-refresh-bg] ${list.length} clients 'done' (imputé à ${cronUserId ?? "système"})`);
+  console.log(`[clients-weekly-refresh-bg] ${all.length} clients, ${list.length} 'done' (imputé à ${cronUserId ?? "système"})`);
 
   // ── (1) Sync facturation, 1 seul download du fichier revenue ──────────────
   let billingUpdated = 0;
   try {
     const rows = await fetchBillingRows();
     if (rows.length > 0) {
-      for (const c of list) {
+      for (const c of all) {
         const billing = matchClientBilling(rows, c);
         // Lien manuel dont les lignes ont disparu du sheet : écrit aussi, la
         // fiche doit le dire au lieu d'afficher l'ancien montant.
@@ -70,7 +75,7 @@ export default async (req: Request) => {
         }
       }
     }
-    console.log(`[clients-weekly-refresh-bg] billing: ${billingUpdated}/${list.length} matchés`);
+    console.log(`[clients-weekly-refresh-bg] billing: ${billingUpdated}/${all.length} matchés`);
   } catch (e) {
     console.error("[clients-weekly-refresh-bg] billing sync failed:", e instanceof Error ? e.message : e);
   }
