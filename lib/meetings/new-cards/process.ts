@@ -4,10 +4,13 @@
 // personne qui teste), puis boucle fermée : annonce #1y en attente close, lead
 // inbound relié, tâche d'appel close et enregistrements Claap rattachés (ces
 // deux écritures seulement en mode "on").
+// Seule une carte créée en R1 scheduled est annoncée (décision d'Arthur du
+// 2026-12-11) : une carte créée dans une autre étape (Scoping...) ferme la
+// boucle sans rien poster.
 
 import { db } from "@/lib/db";
 import { loadCutoverState } from "@/lib/hubspot/cutover";
-import { PIPELINE_IDS, STAGE_IDS, getStageLabels, isTestDealName } from "@/lib/hubspot/pipeline-model";
+import { PIPELINE_IDS, STAGE_IDS, getStageLabels, isR1ScheduledStage, isTestDealName } from "@/lib/hubspot/pipeline-model";
 import { associateTaskToDeal, completeTask } from "@/lib/hubspot/task-writes";
 import { listWrites } from "@/lib/hubspot/write-log";
 import { linkLeadToDeal } from "@/lib/leads/link-deal";
@@ -60,6 +63,16 @@ export async function skipReasonOf(deal: NewDeal | undefined): Promise<DealPostS
   // Workflow, intégration sans utilisateur, import : pas une carte créée par un commercial.
   if (!deal.createdByUserId || (deal.objectSource ?? "").toUpperCase() === "IMPORT") return "not_created_by_a_person";
   return null;
+}
+
+/**
+ * Carte retenue mais pas annoncée : créée hors de R1 scheduled (Scoping après
+ * un premier échange, par exemple). Rien dans #1y, la boucle est quand même
+ * fermée (null = elle est annoncée). Étape lue au traitement, quelques
+ * secondes après la création.
+ */
+export function silentReasonOf(deal: NewDeal): DealPostSkipReason | null {
+  return isR1ScheduledStage(deal.stage) ? null : "not_r1_scheduled";
 }
 
 interface People {
@@ -226,16 +239,19 @@ async function renderFor(deal: NewDeal, mode: DealPostMode, people: People, labe
   return { testCard, creator, owner, missing, text };
 }
 
-async function postOne(row: DealPostRow, deal: NewDeal, mode: DealPostMode, people: People, labels: StageLabels, siteOrigin: string | null): Promise<void> {
-  const { testCard, creator, owner, missing, text } = await renderFor(deal, mode, people, labels);
-  // Déjà posté lors d'un essai précédent (plantage juste après l'envoi) : pas de second message.
-  if (!row.posted_ts) {
-    const dest = await destinationOf(testCard, mode);
-    if (!dest.channel) throw new Error("no Slack destination (DM of the test user unavailable)");
-    const posted = await postMessage({ channel: dest.channel, text });
-    await patchDealPost(deal.id, { posted_channel: dest.channel, posted_ts: posted.ts });
-  }
+interface LoopResult {
+  announcementId: string | null;
+  leadId: string | null;
+  taskCompleted: boolean;
+  errors: string[];
+}
 
+/**
+ * Boucle fermée d'une carte créée à la main, annoncée ou non : annonce #1y en
+ * attente close, lead inbound relié, et en "on" seulement tâche d'appel close
+ * et enregistrements Claap rattachés. Les erreurs sont rendues, jamais levées.
+ */
+async function closeLoop(deal: NewDeal, mode: DealPostMode, testCard: boolean, creator: Creator, owner: string | null, siteOrigin: string | null): Promise<LoopResult> {
   const errors: string[] = [];
   let announcementId: string | null = null;
   let leadId: string | null = null;
@@ -266,7 +282,27 @@ async function postOne(row: DealPostRow, deal: NewDeal, mode: DealPostMode, peop
       errors.push(...attach.errors);
     }
   }
+  return { announcementId, leadId, taskCompleted, errors };
+}
 
+const loopFields = (loop: LoopResult): Partial<DealPostRow> => ({
+  announcement_id: loop.announcementId,
+  lead_id: loop.leadId,
+  task_completed: loop.taskCompleted,
+  error: loop.errors.length ? loop.errors.join(" | ").slice(0, 500) : null,
+});
+
+async function postOne(row: DealPostRow, deal: NewDeal, mode: DealPostMode, people: People, labels: StageLabels, siteOrigin: string | null): Promise<void> {
+  const { testCard, creator, owner, missing, text } = await renderFor(deal, mode, people, labels);
+  // Déjà posté lors d'un essai précédent (plantage juste après l'envoi) : pas de second message.
+  if (!row.posted_ts) {
+    const dest = await destinationOf(testCard, mode);
+    if (!dest.channel) throw new Error("no Slack destination (DM of the test user unavailable)");
+    const posted = await postMessage({ channel: dest.channel, text });
+    await patchDealPost(deal.id, { posted_channel: dest.channel, posted_ts: posted.ts });
+  }
+
+  const loop = await closeLoop(deal, mode, testCard, creator, owner, siteOrigin);
   await patchDealPost(deal.id, {
     ...snapshot(deal),
     status: "posted",
@@ -276,12 +312,28 @@ async function postOne(row: DealPostRow, deal: NewDeal, mode: DealPostMode, peop
     created_by_owner_id: creator.ownerId,
     created_by_name: creator.name,
     missing,
-    announcement_id: announcementId,
-    lead_id: leadId,
-    task_completed: taskCompleted,
-    error: errors.length ? errors.join(" | ").slice(0, 500) : null,
+    ...loopFields(loop),
   });
-  if (errors.length) console.warn(`[new-cards] ${deal.id} posted with warnings:`, errors.join(" | "));
+  if (loop.errors.length) console.warn(`[new-cards] ${deal.id} posted with warnings:`, loop.errors.join(" | "));
+}
+
+/** Carte créée hors de R1 scheduled : boucle fermée, rien dans #1y ni dans le DM de test. */
+async function closeLoopSilently(deal: NewDeal, reason: DealPostSkipReason, mode: DealPostMode, people: People, siteOrigin: string | null): Promise<void> {
+  const testCard = isTestCardName(deal.name);
+  const creator = await creatorOf(deal, people);
+  const loop = await closeLoop(deal, mode, testCard, creator, ownerName(deal.ownerId, people), siteOrigin);
+  await patchDealPost(deal.id, {
+    ...snapshot(deal),
+    status: "skipped",
+    skip_reason: reason,
+    lease_until: null,
+    mode,
+    is_test: testCard,
+    created_by_owner_id: creator.ownerId,
+    created_by_name: creator.name,
+    ...loopFields(loop),
+  });
+  if (loop.errors.length) console.warn(`[new-cards] ${deal.id} (not posted, ${reason}) loop warnings:`, loop.errors.join(" | "));
 }
 
 export interface DrainResult {
@@ -343,8 +395,14 @@ export async function drainDealPosts(opts: { siteOrigin: string | null }): Promi
   const labels = await getStageLabels().catch((): StageLabels => ({ stages: {}, pipelines: {} }));
   for (const { row, deal } of eligible) {
     try {
-      await postOne(row, deal, mode, people, labels, opts.siteOrigin);
-      out.posted++;
+      const silent = silentReasonOf(deal);
+      if (silent) {
+        await closeLoopSilently(deal, silent, mode, people, opts.siteOrigin);
+        out.skipped++;
+      } else {
+        await postOne(row, deal, mode, people, labels, opts.siteOrigin);
+        out.posted++;
+      }
     } catch (e) {
       console.error(`[new-cards] ${deal.id} failed:`, errMsg(e));
       await failOrRetry(row, errMsg(e));
@@ -357,7 +415,7 @@ export async function drainDealPosts(opts: { siteOrigin: string | null }): Promi
 /** Banc de test : ce que le traitement ferait d'une carte, sans rien poster ni écrire. */
 export async function previewDealPost(dealId: string, mode: DealPostMode = "on"): Promise<{ skipReason: DealPostSkipReason | null; text: string | null; deal: NewDeal | null }> {
   const deal = (await readNewDeals([dealId])).get(dealId) ?? null;
-  const skipReason = await skipReasonOf(deal ?? undefined);
+  const skipReason = (await skipReasonOf(deal ?? undefined)) ?? (deal ? silentReasonOf(deal) : null);
   if (!deal) return { skipReason, text: null, deal: null };
   const people = await loadPeople();
   const labels = await getStageLabels().catch((): StageLabels => ({ stages: {}, pipelines: {} }));

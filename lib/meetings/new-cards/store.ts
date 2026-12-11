@@ -8,7 +8,7 @@ import { db } from "@/lib/db";
 const TABLE = "hubspot_deal_posts";
 
 export type DealPostStatus = "pending" | "processing" | "posted" | "skipped" | "failed";
-export type DealPostSkipReason = "deleted" | "not_prospection" | "created_by_coachellohq" | "not_created_by_a_person" | "bulk" | "setting_off";
+export type DealPostSkipReason = "deleted" | "not_prospection" | "not_r1_scheduled" | "created_by_coachellohq" | "not_created_by_a_person" | "bulk" | "setting_off";
 
 export interface DealPostRow {
   deal_id: string;

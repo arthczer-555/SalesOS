@@ -134,7 +134,7 @@ export const CUTOVER_SETTINGS = {
     default: "off",
     live: ["on"],
     description:
-      "Slack post for each Prospection card created by hand in HubSpot (webhook deal.creation): contact, company, R1 date, owner, Source, Sale type, created by, missing fields. test = posts go to Arthur's DM, on = #1y-new-meetings. TEST and DEMO cards always go to Arthur's DM.",
+      "Slack post for each card created by hand in HubSpot in Prospection › R1 scheduled (webhook deal.creation; a card created in another stage, e.g. Scoping, is not posted): contact, company, R1 date, owner, Source, Sale type, created by, missing fields. test = posts go to Arthur's DM, on = #1y-new-meetings. TEST and DEMO cards always go to Arthur's DM.",
   },
   deal_lost_post: {
     values: ["off", "test", "on"],

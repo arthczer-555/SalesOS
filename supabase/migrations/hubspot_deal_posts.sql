@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS hubspot_deal_posts (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   event_occurred_at TIMESTAMPTZ,                  -- occurredAt de l'événement HubSpot
   status TEXT NOT NULL DEFAULT 'pending',         -- pending | processing | posted | skipped | failed
-  skip_reason TEXT,                               -- deleted | not_prospection | created_by_coachellohq | not_created_by_a_person | bulk | setting_off
+  skip_reason TEXT,                               -- deleted | not_prospection | not_r1_scheduled | created_by_coachellohq | not_created_by_a_person | bulk | setting_off
   attempts INT NOT NULL DEFAULT 0,
   lease_until TIMESTAMPTZ,
   mode TEXT,                                      -- test | on : réglage deal_created_post au moment du post
