@@ -210,12 +210,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-}
-.zoneBase {
   background: var(--pinktint);
-}
-.zoneAccel {
-  background: repeating-linear-gradient(-45deg, var(--pinktint) 0 6px, var(--accent-soft) 6px 12px);
 }
 .fill {
   position: absolute;
@@ -249,10 +244,6 @@
 }
 .coinHit {
   background: var(--accent);
-}
-.coinBig {
-  width: 14px;
-  height: 14px;
 }
 .axis {
   position: absolute;
@@ -308,8 +299,7 @@
   font-size: 18px;
 }
 @media (max-width: 560px) {
-  .axisMinor,
-  .zonelabelAccel {
+  .axisMinor {
     display: none;
   }
   .pace {
@@ -350,16 +340,13 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.rungAccel .add {
-  color: var(--accent);
-}
 .rungHit {
   background: var(--pinktint);
 }
 .rungNext {
   box-shadow: inset 4px 0 0 var(--accent);
 }
-.rungGate {
+.rungGoal {
   border-top: 2px solid var(--ink);
 }
 .chip {

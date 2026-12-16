@@ -7,7 +7,9 @@
 //   3. écrit le snapshot du jour (team_pot_snapshots), lu par la page et
 //      l'outil get_team_pot ;
 //   4. annonce les paliers pas encore annoncés, le récap du mercredi (dès 11h),
-//      la clôture du 31/12 à 20h.
+//      la clôture du 31/12 à 20h. Rien ne part tant que le palier
+//      POT_SLACK_RESUME_LEVEL n'est pas atteint (règles changées le 16/12) ;
+//      les paliers inférieurs franchis entre-temps ne sont jamais annoncés.
 // Idempotence des envois : clé réservée dans team_pot_messages AVANT l'envoi
 // (insert ... on conflict do nothing), libérée si Slack échoue pour retenter
 // au passage suivant. Les clés sont préfixées par le mode (test / prod) :
@@ -18,8 +20,16 @@ import { db } from "@/lib/db";
 import { fetchInvoices } from "@/lib/billing/invoices";
 import { DEFAULT_TIMEZONE } from "@/lib/agents/schedule";
 import { parisToday } from "@/lib/chat/tools/period";
-import { POT_BASELINE, POT_END, POT_FINAL_HOUR, POT_LAST_DAY, POT_WEEKLY_DAY, POT_WEEKLY_HOUR } from "./config";
-import { computePot, type FrozenMilestone, type PotCrosser, type PotState } from "./compute";
+import {
+  POT_BASELINE,
+  POT_END,
+  POT_FINAL_HOUR,
+  POT_LAST_DAY,
+  POT_SLACK_RESUME_LEVEL,
+  POT_WEEKLY_DAY,
+  POT_WEEKLY_HOUR,
+} from "./config";
+import { computePot, potSlackPaused, type FrozenMilestone, type PotCrosser, type PotState } from "./compute";
 import {
   deliverPotMessage,
   potSlackMode,
@@ -31,7 +41,16 @@ import {
 
 export type PotSyncResult =
   | { ok: true; ended: true }
-  | { ok: true; ended: false; total: number; pot: number; newMilestones: number[]; sent: string[]; errors: string[] }
+  | {
+      ok: true;
+      ended: false;
+      total: number;
+      pot: number;
+      newMilestones: number[];
+      slackPaused: boolean; // aucun message tant que POT_SLACK_RESUME_LEVEL n'est pas atteint
+      sent: string[];
+      errors: string[];
+    }
   | { ok: false; error: string };
 
 /** État résumé stocké avec le récap du mercredi : base de comparaison du suivant. */
@@ -69,10 +88,10 @@ async function send(keys: string[], text: string, sent: string[], errors: string
 }
 
 /** Dernier récap du mercredi envoyé dans ce mode, sinon le point de départ. */
-async function weeklyBaseline(mode: string, currentKey: string): Promise<WeeklyBaseline> {
+async function weeklyBaseline(mode: string, currentKey: string, today: string): Promise<WeeklyBaseline> {
   const { data } = await db
     .from("team_pot_messages")
-    .select("payload")
+    .select("key, payload")
     .like("key", `${mode}:weekly:%`)
     .neq("key", currentKey)
     .not("payload", "is", null)
@@ -80,8 +99,10 @@ async function weeklyBaseline(mode: string, currentKey: string): Promise<WeeklyB
     .limit(1)
     .maybeSingle();
   const p = data?.payload as WeeklyPayload | undefined;
-  if (!p) return { total: POT_BASELINE, pot: 0, reachedCount: 0, aiBonus: 0, winKeys: new Set() };
-  return { ...p, winKeys: new Set(p.winKeys) };
+  if (!p) return { total: POT_BASELINE, pot: 0, reachedCount: 0, aiBonus: 0, winKeys: new Set(), since: null };
+  const day = (data?.key as string).slice(-10); // <mode>:weekly:YYYY-MM-DD
+  const days = (Date.parse(today) - Date.parse(day)) / 86_400_000;
+  return { ...p, winKeys: new Set(p.winKeys), since: days > 7 ? day : null };
 }
 
 function weeklyPayload(state: PotState): WeeklyPayload {
@@ -137,10 +158,12 @@ export async function syncTeamPot(opts: { weekly?: boolean; now?: Date } = {}): 
     if (snapError) throw new Error(`team_pot_snapshots: ${snapError.message}`);
 
     const mode = potSlackMode();
+    const slackPaused = potSlackPaused(state);
     const sent: string[] = [];
     const errors: string[] = [];
 
-    // Paliers pas encore annoncés dans ce mode : un seul message groupé.
+    // Paliers pas encore annoncés dans ce mode : un seul message groupé. Ceux
+    // d'avant la reprise ne sont jamais annoncés, même en rattrapage.
     const milestoneKey = (level: number) => `${mode}:milestone:${level}`;
     const { data: announcedRows, error: msgError } = await db
       .from("team_pot_messages")
@@ -148,7 +171,9 @@ export async function syncTeamPot(opts: { weekly?: boolean; now?: Date } = {}): 
       .like("key", `${mode}:milestone:%`);
     if (msgError) throw new Error(`team_pot_messages: ${msgError.message}`);
     const announced = new Set((announcedRows ?? []).map((r) => r.key as string));
-    const pending = state.milestones.filter((m) => m.reached && !announced.has(milestoneKey(m.level)));
+    const pending = state.milestones.filter(
+      (m) => m.reached && m.level >= POT_SLACK_RESUME_LEVEL && !announced.has(milestoneKey(m.level)),
+    );
     if (pending.length > 0) {
       const claimed = await claim(pending.map((m) => milestoneKey(m.level)));
       const levels = pending.filter((m) => claimed.has(milestoneKey(m.level)));
@@ -158,17 +183,19 @@ export async function syncTeamPot(opts: { weekly?: boolean; now?: Date } = {}): 
     }
 
     // Le mercredi dès 11h : le premier passage envoie, les suivants retentent
-    // si Slack a échoué. `weekly` force l'envoi (test manuel d'un admin).
+    // si Slack a échoué. `weekly` force l'envoi (test manuel d'un admin), mais
+    // pas pendant la pause : rien n'est alors enregistré, et le premier récap de
+    // la reprise se compare au dernier que #office-life a vu.
     const isWeeklyDay = new Date(`${today}T12:00:00Z`).getUTCDay() === POT_WEEKLY_DAY;
-    if (opts.weekly || (isWeeklyDay && parisHour(now) >= POT_WEEKLY_HOUR)) {
+    if (!slackPaused && (opts.weekly || (isWeeklyDay && parisHour(now) >= POT_WEEKLY_HOUR))) {
       const key = `${mode}:weekly:${today}`;
-      const prev = await weeklyBaseline(mode, key);
+      const prev = await weeklyBaseline(mode, key, today);
       if ((await claim([key], weeklyPayload(state))).has(key)) {
         await send([key], renderWeeklyMessage(state, prev, now), sent, errors);
       }
     }
 
-    if (today === POT_LAST_DAY && parisHour(now) >= POT_FINAL_HOUR) {
+    if (!slackPaused && today === POT_LAST_DAY && parisHour(now) >= POT_FINAL_HOUR) {
       const key = `${mode}:final`;
       if ((await claim([key])).has(key)) await send([key], renderFinalMessage(state), sent, errors);
     }
@@ -179,6 +206,7 @@ export async function syncTeamPot(opts: { weekly?: boolean; now?: Date } = {}): 
       total: state.total,
       pot: state.pot,
       newMilestones: fresh.map((m) => m.level),
+      slackPaused,
       sent,
       errors,
     };

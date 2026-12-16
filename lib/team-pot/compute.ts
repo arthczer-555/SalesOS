@@ -10,26 +10,25 @@
 // - "Qui a franchi" un palier = la facture pendant laquelle le cumul le
 //   dépasse ; une fois figé en base, il ne bouge plus.
 // - Bonus AI : la part du pot d'une facture AI compte 1,5x (formule de la
-//   maquette : +0,5 x montant x 1 000/50k dans la zone 2,15M-2,7M, x 2 000/50k
-//   dans 2,7M-3,0M ; rien au-delà de 3,0M). Les clients de
-//   POT_AI_BONUS_EXCLUDED n'y ont pas droit : leur facture AI est traitée comme
+//   maquette : +0,5 x montant x 1 000/50k dans la zone 2,25M-3,0M, rien en
+//   dehors). Les clients de POT_AI_BONUS_EXCLUDED n'y ont pas droit : leur facture AI est traitée comme
 //   une facture normale (comptée dans le total, sans bonus ni badge).
 // ────────────────────────────────────────────────────────────────────────
 
 import { isBilled, type Invoice } from "@/lib/billing/invoices";
 import { norm } from "@/lib/billing/drive-xlsx";
 import {
-  POT_ACCEL_BONUS,
   POT_AI_BONUS_EXCLUDED,
   POT_AI_MULTIPLIER,
   POT_BASELINE,
   POT_BONUS,
   POT_END,
   POT_END_LEVEL,
-  POT_GATE,
+  POT_GOAL,
   POT_LAST_DAY,
   POT_LAUNCH_DAY,
   POT_LEVELS,
+  POT_SLACK_RESUME_LEVEL,
   POT_START,
   POT_STEP,
 } from "./config";
@@ -90,10 +89,8 @@ function overlap(a: number, b: number, lo: number, hi: number): number {
 }
 
 function aiBonusFor(before: number, after: number): number {
-  const extra = POT_AI_MULTIPLIER - 1;
-  const base = overlap(before, after, POT_START - POT_STEP, POT_GATE) * (POT_BONUS / POT_STEP);
-  const accel = overlap(before, after, POT_GATE, POT_END_LEVEL) * (POT_ACCEL_BONUS / POT_STEP);
-  return Math.round(extra * (base + accel));
+  const share = overlap(before, after, POT_START - POT_STEP, POT_END_LEVEL) * (POT_BONUS / POT_STEP);
+  return Math.round((POT_AI_MULTIPLIER - 1) * share);
 }
 
 /** Factures qui comptent pour le pot : facturées (New + Renew) et datées dans la période. */
@@ -179,12 +176,17 @@ export function computePot(
   };
 }
 
+/** Messages Slack en pause : le palier de reprise n'est pas encore atteint (cf. config). */
+export function potSlackPaused(state: Pick<PotState, "milestones">): boolean {
+  return !state.milestones.some((m) => m.level >= POT_SLACK_RESUME_LEVEL && m.reached);
+}
+
 export type PotPace = {
   daysLeft: number;
   weeksLeft: number; // arrondi, pour l'affichage
-  toGate: number;
+  toGoal: number;
   toEnd: number;
-  perWeekToGate: number;
+  perWeekToGoal: number;
   perWeekToEnd: number;
 };
 
@@ -192,14 +194,14 @@ export type PotPace = {
 export function potPace(state: Pick<PotState, "total">, now: Date = new Date()): PotPace {
   const daysLeft = Math.max(0, Math.ceil((POT_END.getTime() - now.getTime()) / 86_400_000));
   const weeks = Math.max(daysLeft / 7, 1);
-  const toGate = Math.max(0, POT_GATE - state.total);
+  const toGoal = Math.max(0, POT_GOAL - state.total);
   const toEnd = Math.max(0, POT_END_LEVEL - state.total);
   return {
     daysLeft,
     weeksLeft: Math.max(1, Math.round(daysLeft / 7)),
-    toGate,
+    toGoal,
     toEnd,
-    perWeekToGate: toGate / weeks,
+    perWeekToGoal: toGoal / weeks,
     perWeekToEnd: toEnd / weeks,
   };
 }

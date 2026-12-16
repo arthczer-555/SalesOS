@@ -4,14 +4,15 @@
 // passés par stripEmDashes.
 //
 // Envoi direct dans #office-life (canal privé, le bot y est membre). Seul
-// TEAM_POT_SLACK_MODE=test détourne les messages en DM vers Arthur.
+// TEAM_POT_SLACK_MODE=test détourne les messages en DM vers Arthur. La pause des
+// messages (POT_SLACK_RESUME_LEVEL) est décidée dans ./sync.ts, pas ici.
 // ────────────────────────────────────────────────────────────────────────
 
 import { postMessage } from "@/lib/slack/api";
 import { dmRecipient, findArthurFallbackRecipient } from "@/lib/slack/lookup";
 import { stripEmDashes } from "@/lib/no-em-dash";
 import { DEFAULT_TIMEZONE } from "@/lib/agents/schedule";
-import { POT_ACCEL_BONUS, POT_AI_MULTIPLIER, POT_END_LEVEL, POT_GATE, POT_LAUNCH_DAY, POT_SLACK_CHANNEL } from "./config";
+import { POT_AI_MULTIPLIER, POT_END_LEVEL, POT_GOAL, POT_LAUNCH_DAY, POT_SLACK_CHANNEL } from "./config";
 import { potPace, type PotCrosser, type PotMilestone, type PotState, type PotWin } from "./compute";
 import { eur, joinAnd, millions, shortDate, thousands } from "./format";
 
@@ -50,14 +51,13 @@ export function renderMilestoneMessage(levels: PotMilestone[], state: PotState, 
     if (c && !crossers.some((x) => x.company === c.company && x.date === c.date && x.amount === c.amount)) crossers.push(c);
   }
   const aiBonus = crossers.reduce((s, c) => s + (c.aiBonus || 0), 0);
-  const accel = levels.some((m) => m.level > POT_GATE);
   const passed =
     levels.length > 3
       ? `every milestone from *${millions(levels[0].level)}* to *${millions(levels[levels.length - 1].level)}*`
       : joinAnd(levels.map((m) => `*${millions(m.level)}*`));
 
   const lines: string[] = [];
-  lines.push(`${accel ? ":rocket:" : ":moneybag:"} *+${eur(gained + aiBonus)} in the pot${accel ? ", accelerator zone" : ""}!*`);
+  lines.push(`:moneybag: *+${eur(gained + aiBonus)} in the pot!*`);
   if (crossers.length === 1 && levels.length > 1) {
     const n = NUMBER_WORDS[levels.length] ?? String(levels.length);
     lines.push(`One deal, ${n} milestones: ${who(crossers[0], true)} took us past ${passed}.`);
@@ -73,8 +73,6 @@ export function renderMilestoneMessage(levels: PotMilestone[], state: PotState, 
       `That's ${eur(gained)} for the milestone${levels.length > 1 ? "s" : ""} + *${eur(aiBonus)} AI Roleplay bonus* (${POT_AI_MULTIPLIER}x).`,
     );
   }
-  const accelNote = accel ? `Every €50k is now worth ${eur(POT_ACCEL_BONUS)}. ` : "";
-  if (accelNote) lines.push(accelNote.trim());
   lines.push(`Pot: *${eur(state.pot)}*`, nextStop(state, now));
   const link = potLink();
   if (link) lines.push(link);
@@ -89,8 +87,8 @@ function winLine(w: PotWin): string {
 function goalLine(state: PotState, now: Date): string | null {
   const pace = potPace(state, now);
   const weeks = `${pace.weeksLeft} week${pace.weeksLeft === 1 ? "" : "s"}`;
-  if (state.total < POT_GATE) {
-    return `To the ${millions(POT_GATE)} goal: ${thousands(pace.toGate)} left, about ${thousands(pace.perWeekToGate)} a week for the ${weeks} we have.`;
+  if (state.total < POT_GOAL) {
+    return `To the ${millions(POT_GOAL)} goal: ${thousands(pace.toGoal)} left, about ${thousands(pace.perWeekToGoal)} a week for the ${weeks} we have.`;
   }
   if (state.total < POT_END_LEVEL) {
     return `Goal reached! To ${millions(POT_END_LEVEL)}: ${thousands(pace.toEnd)} left, about ${thousands(pace.perWeekToEnd)} a week for the ${weeks} we have.`;
@@ -98,28 +96,39 @@ function goalLine(state: PotState, now: Date): string | null {
   return null;
 }
 
-/** Point de comparaison du récap : snapshot d'il y a une semaine (ou le départ). */
-export type WeeklyBaseline = { total: number; pot: number; reachedCount: number; aiBonus: number; winKeys: Set<string> };
+/**
+ * Point de comparaison du récap : le dernier récap envoyé (ou le départ).
+ * `since` = son jour s'il date de plus d'une semaine (récaps en pause entre-temps).
+ */
+export type WeeklyBaseline = {
+  total: number;
+  pot: number;
+  reachedCount: number;
+  aiBonus: number;
+  winKeys: Set<string>;
+  since: string | null;
+};
 
 export function renderWeeklyMessage(state: PotState, prev: WeeklyBaseline, now: Date = new Date()): string {
   const delta = state.total - prev.total;
   const newWins = state.wins.filter((w) => !prev.winKeys.has(w.key));
   const link = potLink();
   const pace = potPace(state, now);
+  const period = prev.since ? `since ${shortDate(prev.since)}` : "this week";
   const lines: string[] = [];
 
   if (Math.abs(delta) < 1 && newWins.length === 0) {
     const weeks = `${pace.weeksLeft} week${pace.weeksLeft === 1 ? "" : "s"}`;
     lines.push(":alarm_clock: *Guys, let's wake up.*");
     lines.push(
-      `Nothing has moved this week. 2026 revenue is still at *${millions(state.total)}* and ${
+      `Nothing has moved ${period}. 2026 revenue is still at *${millions(state.total)}* and ${
         state.pot > 0 ? `the pot is stuck at *${eur(state.pot)}*` : "the pot is still empty"
       }.`,
     );
     if (state.next) {
       const target =
-        state.total < POT_GATE
-          ? `${weeks} left to reach ${millions(POT_GATE)}, that's ${thousands(pace.perWeekToGate)} a week.`
+        state.total < POT_GOAL
+          ? `${weeks} left to reach ${millions(POT_GOAL)}, that's ${thousands(pace.perWeekToGoal)} a week.`
           : `${weeks} left to reach ${millions(POT_END_LEVEL)}, that's ${thousands(pace.perWeekToEnd)} a week.`;
       lines.push(`The next *${thousands(state.next.toGo)}* puts ${eur(state.next.bonus)} in the pot. ${target}`);
     }
@@ -130,7 +139,7 @@ export function renderWeeklyMessage(state: PotState, prev: WeeklyBaseline, now: 
   const day = now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: DEFAULT_TIMEZONE });
   const sign = (n: number) => (n >= 0 ? "+" : "-");
   lines.push(`:bar_chart: *Pot check, ${day}*`);
-  lines.push(`2026 revenue: *${millions(state.total)}* (${sign(delta)}${thousands(Math.abs(delta))} this week)`);
+  lines.push(`2026 revenue: *${millions(state.total)}* (${sign(delta)}${thousands(Math.abs(delta))} ${period})`);
 
   const potDelta = state.pot - prev.pot;
   const parts: string[] = [];
@@ -138,11 +147,11 @@ export function renderWeeklyMessage(state: PotState, prev: WeeklyBaseline, now: 
   if (newMilestones > 0) parts.push(`${newMilestones} milestone${newMilestones > 1 ? "s" : ""}`);
   if (state.aiBonus - prev.aiBonus > 0) parts.push("AI Roleplay bonus");
   lines.push(
-    `Pot: *${eur(state.pot)}*${potDelta > 0 ? ` (+${eur(potDelta)} this week${parts.length ? `: ${parts.join(" + ")}` : ""})` : ""}`,
+    `Pot: *${eur(state.pot)}*${potDelta > 0 ? ` (+${eur(potDelta)} ${period}${parts.length ? `: ${parts.join(" + ")}` : ""})` : ""}`,
   );
 
   if (newWins.length > 0) {
-    lines.push("Wins this week:");
+    lines.push(`Wins ${period}:`);
     for (const w of newWins.slice(0, MAX_WINS_LISTED)) lines.push(winLine(w));
     if (newWins.length > MAX_WINS_LISTED) lines.push(`_+${newWins.length - MAX_WINS_LISTED} more on the page_`);
   }

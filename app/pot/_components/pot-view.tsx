@@ -5,12 +5,11 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import type { TeamPotView } from "@/lib/team-pot/read";
 import type { PotPace, PotState } from "@/lib/team-pot/compute";
 import {
-  POT_ACCEL_BONUS,
   POT_AI_BONUS_EXCLUDED,
   POT_AI_MULTIPLIER,
   POT_BONUS,
   POT_END_LEVEL,
-  POT_GATE,
+  POT_GOAL,
   POT_LAUNCH_DAY,
   POT_LEVELS,
   POT_MAX,
@@ -20,7 +19,7 @@ import {
 import { eur, millions, shortDate, thousands } from "@/lib/team-pot/format";
 import styles from "../pot.module.css";
 
-const SCALE_MIN = 2_100_000;
+const SCALE_MIN = 2_200_000;
 const SCALE_MAX = 3_120_000;
 const SEEN_KEY = "pot-seen";
 
@@ -128,7 +127,7 @@ export function PotView({ view, pace, syncedLabel }: { view: TeamPotView; pace: 
         ),
       );
       setToastOn(true);
-      confetti(newly.some((m) => m.level > POT_GATE) ? 260 : newly.length ? 160 : 110);
+      confetti(newly.length ? 160 : 110);
       const t = setTimeout(() => setToastOn(false), 5200);
       try {
         localStorage.setItem(SEEN_KEY, JSON.stringify({ pot: state.pot, reached: state.reachedCount }));
@@ -164,9 +163,9 @@ export function PotView({ view, pace, syncedLabel }: { view: TeamPotView; pace: 
             Every €50k we sign puts money in <em>the pot</em>.
           </h1>
           <p className={styles.sub}>
-            One number for the whole company: 2026 revenue. Each time it crosses a €50k milestone, the pot grows by{" "}
-            {eur(POT_BONUS)}. Past {millions(POT_GATE)} the accelerator kicks in and every €50k adds {eur(POT_ACCEL_BONUS)}.
-            AI Roleplay deals earn {POT_AI_MULTIPLIER}x their share on top.
+            One number for the whole company: 2026 revenue. Each time it crosses a €50k milestone, from{" "}
+            {millions(POT_START)} to {millions(POT_END_LEVEL)}, the pot grows by {eur(POT_BONUS)}. AI Roleplay deals earn{" "}
+            {POT_AI_MULTIPLIER}x their share on top.
           </p>
         </header>
 
@@ -194,17 +193,16 @@ export function PotView({ view, pace, syncedLabel }: { view: TeamPotView; pace: 
             <div className={styles.rule}>
               <h3>How the pot grows</h3>
               <p>
-                {eur(POT_BONUS)} for every €50k from {millions(POT_START)} up to {millions(POT_GATE)}. {eur(POT_ACCEL_BONUS)} for
-                every €50k from {millions(POT_GATE)} to {millions(POT_END_LEVEL)}. Maximum {eur(POT_MAX)}. Nothing is ever taken
-                back out.
+                {eur(POT_BONUS)} for every €50k milestone, from {millions(POT_START)} to {millions(POT_END_LEVEL)}. Maximum{" "}
+                {eur(POT_MAX)}, plus the AI Roleplay bonus. A milestone reached stays reached.
               </p>
             </div>
             <div className={cx(styles.rule, styles.rulePink)}>
               <h3>AI Roleplay bonus: {POT_AI_MULTIPLIER}x</h3>
               <p>
-                Every €50k normally adds {eur(POT_BONUS)} ({eur(POT_ACCEL_BONUS)} past {millions(POT_GATE)}), so each euro
-                invoiced has a share of the pot. When the invoice is an AI deal, that share counts {POT_AI_MULTIPLIER}x: a €30k
-                AI Roleplay deal adds a €300 bonus on top of the milestones (€600 in the accelerator zone). Not eligible:{" "}
+                Every €50k normally adds {eur(POT_BONUS)}, so each euro invoiced has a share of the pot. When the invoice is an
+                AI deal, that share counts {POT_AI_MULTIPLIER}x: a €30k AI Roleplay deal adds a €300 bonus on top of the
+                milestones. Not eligible:{" "}
                 {POT_AI_BONUS_EXCLUDED.join(", ")} (counts toward revenue, no bonus).
               </p>
             </div>
@@ -246,7 +244,7 @@ function PotBody({
   syncedLabel: string | null;
   filled: boolean;
 }) {
-  const goalPct = Math.round((state.total / POT_GATE) * 100);
+  const goalPct = Math.round((state.total / POT_GOAL) * 100);
   const ladder = [...state.milestones].reverse();
   const wins = [...state.wins].reverse();
 
@@ -273,7 +271,7 @@ function PotBody({
           <div className={styles.label}>2026 revenue</div>
           <div className={cx(styles.big, styles.num)}>{millions(state.total)}</div>
           <div className={cx(styles.cap, styles.num)}>
-            +{thousands(state.added)} since {shortDate(POT_LAUNCH_DAY)} · {goalPct}% of the {millions(POT_GATE)} goal
+            +{thousands(state.added)} since {shortDate(POT_LAUNCH_DAY)} · {goalPct}% of the {millions(POT_GOAL)} goal
           </div>
         </div>
         <div className={styles.card}>
@@ -295,26 +293,17 @@ function PotBody({
           <h2 id="h-track">
             The road to <em>{millions(POT_END_LEVEL)}</em>
           </h2>
-          <span className={styles.eyebrow}>
-            Goal {millions(POT_GATE)} · Accelerator {millions(POT_GATE)} to {millions(POT_END_LEVEL)}
-          </span>
+          <span className={styles.eyebrow}>Goal {millions(POT_GOAL)}</span>
         </div>
         <div className={styles.trackbox}>
           <div className={styles.track}>
             <div className={styles.zonelabel} style={{ left: `${pct(POT_START)}%` }}>
-              Goal zone · {thousands(POT_BONUS)} per €50k
-            </div>
-            <div className={cx(styles.zonelabel, styles.zonelabelAccel)} style={{ left: `${pct(POT_GATE)}%` }}>
-              Accelerator · {thousands(POT_ACCEL_BONUS)}
+              {thousands(POT_BONUS)} per €50k
             </div>
             <div className={styles.bar}>
               <div
-                className={cx(styles.zone, styles.zoneBase)}
-                style={{ left: `${pct(POT_START)}%`, width: `${pct(POT_GATE) - pct(POT_START)}%` }}
-              />
-              <div
-                className={cx(styles.zone, styles.zoneAccel)}
-                style={{ left: `${pct(POT_GATE)}%`, width: `${pct(POT_END_LEVEL) - pct(POT_GATE)}%` }}
+                className={styles.zone}
+                style={{ left: `${pct(POT_START)}%`, width: `${pct(POT_END_LEVEL) - pct(POT_START)}%` }}
               />
               {/* 0 puis la vraie largeur après le montage : la barre se remplit à l'ouverture. */}
               <div className={styles.fill} style={{ width: filled ? `${clamp(pct(state.total), 0, 100)}%` : 0 }} />
@@ -323,7 +312,7 @@ function PotBody({
               <div key={m.level}>
                 <div className={cx(styles.tick, m.reached && styles.tickHit)} style={{ left: `${pct(m.level)}%` }} />
                 <div
-                  className={cx(styles.coin, m.reached && styles.coinHit, m.bonus > POT_BONUS && styles.coinBig)}
+                  className={cx(styles.coin, m.reached && styles.coinHit)}
                   style={{ left: `${pct(m.level)}%` }}
                   title={`${millions(m.level)}: +${eur(m.bonus)}`}
                 />
@@ -337,7 +326,7 @@ function PotBody({
             {[
               { v: POT_START, minor: false },
               { v: 2_500_000, minor: true },
-              { v: POT_GATE, minor: false },
+              { v: POT_GOAL, minor: false },
               { v: POT_END_LEVEL, minor: false },
             ].map(({ v, minor }) => (
               <div key={v} className={cx(styles.axis, minor && styles.axisMinor)} style={{ left: `${pct(v)}%` }}>
@@ -350,11 +339,11 @@ function PotBody({
           </div>
           <div className={styles.pace}>
             <div>
-              To {millions(POT_GATE)}: <b className={styles.num}>{thousands(pace.toGate)}</b> left
-              {pace.toGate > 0 ? (
+              To {millions(POT_GOAL)}: <b className={styles.num}>{thousands(pace.toGoal)}</b> left
+              {pace.toGoal > 0 ? (
                 <>
                   {" "}
-                  · <span className={styles.num}>{thousands(pace.perWeekToGate)}</span> a week
+                  · <span className={styles.num}>{thousands(pace.perWeekToGoal)}</span> a week
                 </>
               ) : (
                 " · reached"
@@ -395,10 +384,9 @@ function PotBody({
                 key={m.level}
                 className={cx(
                   styles.rung,
-                  m.bonus > POT_BONUS && styles.rungAccel,
                   m.reached && styles.rungHit,
                   isNext && styles.rungNext,
-                  m.level === POT_GATE && styles.rungGate,
+                  m.level === POT_GOAL && styles.rungGoal,
                 )}
               >
                 <div className={cx(styles.lvl, styles.num)}>{millions(m.level)}</div>
