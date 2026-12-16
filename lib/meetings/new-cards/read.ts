@@ -13,6 +13,7 @@ const DEAL_PROPS = [
   "booked_by",
   "r1_date",
   "origin",
+  "outbound_channel",
   "sale_type",
   "hs_object_source_label",
   "createdate",
@@ -39,6 +40,8 @@ export interface NewDeal {
   /** r1_date en ISO. */
   r1Date: string | null;
   origin: string | null;
+  /** outbound_channel (email, linkedin, cold_call, multichannel), rempli quand Source = Outbound. */
+  outboundChannel: string | null;
   saleType: string | null;
   /** hs_object_source_label (CRM_UI, INTEGRATION, IMPORT...). */
   objectSource: string | null;
@@ -126,6 +129,7 @@ export async function readNewDeals(ids: string[]): Promise<Map<string, NewDeal>>
       bookedBy: p.booked_by || null,
       r1Date: toIso(p.r1_date),
       origin: p.origin || null,
+      outboundChannel: p.outbound_channel || null,
       saleType: p.sale_type || null,
       objectSource: p.hs_object_source_label || null,
       createdAt: toIso(p.createdate),
