@@ -10,15 +10,16 @@
 //  - prospection (secours) : finalizeLeadProspection, carte Prospection /
 //    R1 scheduled à la validation. Variante TEST : finalizeLeadAsTest.
 // Communs : Source obligatoire, owner d'une entreprise existante jamais modifié,
-// Contact owner = l'AE choisi même sur un contact existant (11/12), contact créé
-// sans lifecycle (réglage contact_lifecycle_write), lien possible vers une carte
+// Contact owner = l'AE choisi même sur un contact existant (11/12), case HubSpot
+// "Inbound lead accepted" cochée (16/12, jamais en test), contact créé sans
+// lifecycle (réglage contact_lifecycle_write), lien possible vers une carte
 // ouverte ("Link to this deal").
 
 import { db } from "@/lib/db";
 import { createCompany as hubspotCreateCompany, hubspotAssociate, hubspotFetch, hubspotSearchAll, PUBLIC_EMAIL_DOMAINS_FOR_DEAL_LOOKUP } from "@/lib/hubspot";
 import { findOrCreateHubspotContact } from "@/lib/hubspot-contacts";
 import { openCardsOfContact } from "@/lib/hubspot/cards";
-import { setContactOwner } from "@/lib/hubspot/contact-writes";
+import { markInboundLeadAccepted, setContactOwner } from "@/lib/hubspot/contact-writes";
 import { loadCutoverState, type CutoverState } from "@/lib/hubspot/cutover";
 import { REFUSAL_LABELS, createProspectionDeal, type Refusal } from "@/lib/hubspot/deal-writes";
 import { PIPELINE_IDS, STAGE_IDS, isTestDealName } from "@/lib/hubspot/pipeline-model";
@@ -358,6 +359,20 @@ async function alignContactOwner(input: FinalizeInput, contactId: string | null,
   if (!res.ok) warnings.push(`Contact owner not updated in HubSpot: ${res.error}`);
 }
 
+/**
+ * Case "Inbound lead accepted" du contact, qui le passe en MQL (workflow de
+ * Gaëlle). Une fois la validation faite, jamais avant. Avertissement si
+ * l'écriture échoue, la validation reste acquise.
+ */
+async function acceptInboundLead(input: FinalizeInput, contactId: string, warnings: string[]) {
+  const res = await markInboundLeadAccepted(contactId, {
+    triggeredBy: "lead_validation",
+    actor: input.validatedBy.email ?? input.validatedBy.id,
+    leadId: input.leadId,
+  });
+  if (!res.ok) warnings.push(`"Inbound lead accepted" not ticked in HubSpot: ${res.error}`);
+}
+
 async function loadSettingsOr503(): Promise<CutoverState | { ok: false; status: number; error: string }> {
   try {
     return await loadCutoverState();
@@ -379,6 +394,7 @@ async function linkLeadToExistingCard(input: FinalizeInput, contactId: string, c
   } catch (e) {
     warnings.push(`Linked in HubSpot but not saved on the lead: ${errMsg(e)}`);
   }
+  await acceptInboundLead(input, contactId, warnings);
   const dealUrl = hubspotDealUrl(dealId);
   if (input.slackChannelId && input.slackTs) {
     const slackId = await resolveOwnerSlackId(input.owner);
@@ -444,6 +460,7 @@ export async function finalizeLeadProspection(input: FinalizeInput): Promise<Fin
   } catch (e) {
     warnings.push(`Card created in HubSpot but not saved on the lead: ${errMsg(e)}`);
   }
+  await acceptInboundLead(input, contactId, warnings);
 
   const dealUrl = hubspotDealUrl(dealId);
   if (input.slackChannelId && input.slackTs) {
@@ -717,6 +734,7 @@ export async function finalizeLeadContactTask(input: FinalizeInput): Promise<Fin
   }
 
   if (!task.reused) {
+    await acceptInboundLead(input, contactId, warnings);
     if (input.slackChannelId && input.slackTs) {
       const slackId = await resolveOwnerSlackId(input.owner);
       const tag = slackId ? `<@${slackId}>` : `@${input.owner.slackDisplayName ?? input.owner.name ?? "owner"}`;

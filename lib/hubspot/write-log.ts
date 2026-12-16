@@ -19,6 +19,7 @@ export type WriteAction =
   | "reactivation"
   | "contact_unqualified"
   | "contact_owner"
+  | "inbound_lead_accepted"
   | "create_contact"
   | "create_company"
   | "archive_deal"

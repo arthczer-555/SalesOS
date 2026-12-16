@@ -69,3 +69,40 @@ export async function setContactOwner(contactId: string, ownerId: string, ctx: C
     return { ok: false, error: `HubSpot returned an error: ${errMsg(e)}` };
   }
 }
+
+/**
+ * Coche "Inbound lead accepted" sur le contact d'un lead validé (demande de
+ * Gaëlle, décision d'Arthur du 2026-12-16). Le passage en MQL est fait par son
+ * workflow HubSpot "[MQL] 2 - Manual validation", jamais ici.
+ */
+export async function markInboundLeadAccepted(contactId: string, ctx: ContactOwnerContext): Promise<{ ok: true } | { ok: false; error: string }> {
+  const cid = contactId?.trim();
+  if (!cid) return { ok: false, error: "contact is required" };
+  const properties = { inbound_lead_accepted: "true" };
+
+  let log;
+  try {
+    log = await openWrite({
+      action: "inbound_lead_accepted",
+      objectType: "contacts",
+      objectId: cid,
+      triggeredBy: ctx.triggeredBy,
+      actor: ctx.actor,
+      isTest: false,
+      after: properties,
+      leadId: ctx.leadId ?? null,
+    });
+  } catch (e) {
+    return { ok: false, error: errMsg(e) };
+  }
+  if (log.duplicate) return { ok: false, error: "write already in progress" };
+
+  try {
+    await hubspotFetch(`/crm/v3/objects/contacts/${encodeURIComponent(cid)}`, "PATCH", { properties });
+    await closeWrite(log.id, { status: "done", objectId: cid });
+    return { ok: true };
+  } catch (e) {
+    await closeWrite(log.id, { status: "failed", error: errMsg(e) });
+    return { ok: false, error: `HubSpot returned an error: ${errMsg(e)}` };
+  }
+}
